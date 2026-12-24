@@ -570,3 +570,299 @@ describe("explicit failure hooks", () => {
         expect(receiptPurge?.["lt:created_at"]).toEqual(expect.any(String));
     });
 });
+
+// The stale threshold is how a crashed worker's job gets back in the queue.
+// It must measure a silent worker, not a long job: before the runner renewed
+// its lease, a handler that legitimately ran past the threshold was claimed
+// again while still working, every finished run's `done` write was fenced
+// out by the next claim, and the row ended `failed` as "worker died mid-run"
+// after max_attempts successful runs. (The claim SQL's half is exercised
+// against a real database in __tests__/integration/dbJobs.supabase.test.ts.)
+describe("job lease renewal", () => {
+    /** A handler that stays in flight until `finish` is called. */
+    function longJob() {
+        let finish!: () => void;
+        const done = new Promise<void>((resolve) => (finish = resolve));
+        return { handler: async () => { await done; return { ok: true }; }, finish };
+    }
+    const renewals = (rpc: ReturnType<typeof vi.fn>) =>
+        rpc.mock.calls.filter(([name]) => name === "renew_db_job_lease");
+
+    it("renews this claim's lease while the handler runs, and stops when it settles", async () => {
+        vi.useFakeTimers();
+        try {
+            const rpc = vi.fn(async () => ({ data: true, error: null }));
+            const db = makeDb({ rpc: rpc as never });
+            const { handler, finish } = longJob();
+            const run = processClaimedJob(db as never, { "test.kind": handler }, JOB());
+
+            // 12 minutes of work: past the 10-minute stale threshold.
+            await vi.advanceTimersByTimeAsync(12 * 60_000);
+            expect(renewals(rpc)).toHaveLength(12);
+            // Addressed to one claim of one row, exactly like the fence.
+            expect(renewals(rpc)[0][1]).toEqual({
+                p_id: "job-1",
+                p_attempts: 1,
+                p_claimed_at: "2026-08-21T00:00:01Z",
+            });
+
+            finish();
+            await run;
+            // The outcome is still written to the claim it was handed: a
+            // renewal never moves the fencing token.
+            expect(db.updates).toHaveLength(1);
+            expect(db.updates[0].payload).toMatchObject({ status: "done", result: { ok: true } });
+            expect(db.updates[0].filters).toMatchObject({
+                id: "job-1",
+                status: "running",
+                attempts: 1,
+                claimed_at: "2026-08-21T00:00:01Z",
+            });
+
+            await vi.advanceTimersByTimeAsync(10 * 60_000);
+            expect(renewals(rpc)).toHaveLength(12);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("costs a job that finishes within the interval nothing", async () => {
+        const rpc = vi.fn(async () => ({ data: true, error: null }));
+        const db = makeDb({ rpc: rpc as never });
+        await processClaimedJob(db as never, { "test.kind": async () => {} }, JOB());
+        expect(rpc).not.toHaveBeenCalled();
+    });
+
+    it("stops renewing when the handler throws", async () => {
+        vi.useFakeTimers();
+        const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+        try {
+            const rpc = vi.fn(async () => ({ data: true, error: null }));
+            const db = makeDb({ rpc: rpc as never });
+            let fail!: (error: Error) => void;
+            const failed = new Promise<void>((_, reject) => (fail = reject));
+            const run = processClaimedJob(db as never, { "test.kind": () => failed }, JOB());
+            await vi.advanceTimersByTimeAsync(2 * 60_000);
+            fail(new Error("boom"));
+            await run;
+            await vi.advanceTimersByTimeAsync(10 * 60_000);
+            expect(renewals(rpc)).toHaveLength(2);
+            expect(db.updates[0].payload).toMatchObject({ status: "pending" });
+        } finally {
+            consoleError.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
+    // A renewal that reaches a row already marked done is answered "no", and
+    // would be logged as a claim that was lost.
+    it.each([
+        ["resolves", { status: "done" }, async () => {}],
+        ["throws", { status: "pending" }, async () => { throw new Error("boom"); }],
+    ])("does not renew while the outcome of a handler that %s is being written", async (_how, outcome, handler) => {
+        vi.useFakeTimers();
+        const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+        try {
+            const rpc = vi.fn(async () => ({ data: true, error: null }));
+            const db = makeDb({ rpc: rpc as never });
+            // Every outcome write takes three minutes to be answered.
+            const from = db.from.bind(db);
+            const written = new Promise((resolve) => setTimeout(resolve, 3 * 60_000));
+            db.from = ((table: string) => {
+                const builder = from(table) as { then: (...args: unknown[]) => unknown };
+                const then = builder.then.bind(builder);
+                builder.then = (...args) => written.then(() => then(...args));
+                return builder;
+            }) as never;
+            const run = processClaimedJob(db as never, { "test.kind": handler }, JOB());
+            await vi.advanceTimersByTimeAsync(3 * 60_000);
+            await run;
+            expect(db.updates[0].payload).toMatchObject(outcome);
+            expect(renewals(rpc)).toHaveLength(0);
+        } finally {
+            consoleError.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
+    it("leaves no timer behind for a job no handler ran for", async () => {
+        vi.useFakeTimers();
+        const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+        try {
+            const db = makeDb({ rpc: vi.fn(async () => ({ data: true, error: null })) as never });
+            await processClaimedJob(db as never, {}, JOB({ kind: "unknown.kind" }));
+            expect(vi.getTimerCount()).toBe(0);
+        } finally {
+            consoleError.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
+    it("stops renewing once the database says the claim no longer owns the row", async () => {
+        vi.useFakeTimers();
+        const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            const rpc = vi.fn(async () => ({ data: false, error: null }));
+            const db = makeDb({ rpc: rpc as never });
+            const { handler, finish } = longJob();
+            const run = processClaimedJob(db as never, { "test.kind": handler }, JOB());
+            await vi.advanceTimersByTimeAsync(5 * 60_000);
+            expect(renewals(rpc)).toHaveLength(1);
+            expect(consoleWarn.mock.calls).toEqual([
+                [
+                    "[dbq] job claim no longer owns its row; no longer renewing",
+                    { id: "job-1", kind: "test.kind" },
+                ],
+            ]);
+            // The handler is not interrupted, and its write stays fenced.
+            finish();
+            await run;
+            expect(db.updates[0].filters).toMatchObject({ attempts: 1, claimed_at: "2026-08-21T00:00:01Z" });
+        } finally {
+            consoleWarn.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
+    it("keeps asking after a renewal fails or throws: no answer is not a lost lease", async () => {
+        vi.useFakeTimers();
+        const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            const rpc = vi
+                .fn<() => Promise<{ data: unknown; error: unknown }>>()
+                .mockResolvedValueOnce({ data: null, error: { code: "PGRST002", message: "" } })
+                .mockRejectedValueOnce(new TypeError("fetch failed"))
+                .mockResolvedValue({ data: true, error: null });
+            const db = makeDb({ rpc: rpc as never });
+            const { handler, finish } = longJob();
+            const run = processClaimedJob(db as never, { "test.kind": handler }, JOB());
+            await vi.advanceTimersByTimeAsync(4 * 60_000);
+            expect(renewals(rpc)).toHaveLength(4);
+            finish();
+            await run;
+            expect(db.updates[0].payload).toMatchObject({ status: "done" });
+        } finally {
+            consoleWarn.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
+    // A connection that goes silent leaves a renewal unanswered for minutes.
+    // Waiting for it would let the lease lapse on one lost packet.
+    it("does not let an unanswered renewal hold up the next ones", async () => {
+        vi.useFakeTimers();
+        const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            const answers: Array<(value: { data: unknown; error: null }) => void> = [];
+            const rpc = vi.fn(
+                () => new Promise<{ data: unknown; error: null }>((resolve) => answers.push(resolve)),
+            );
+            const db = makeDb({ rpc: rpc as never });
+            const { handler, finish } = longJob();
+            const run = processClaimedJob(db as never, { "test.kind": handler }, JOB());
+            await vi.advanceTimersByTimeAsync(5 * 60_000);
+            expect(renewals(rpc)).toHaveLength(5);
+            finish();
+            await run;
+            // Answers that arrive after the job is over change nothing, a
+            // "no" included: the row is finished, not taken.
+            answers.forEach((answer, i) => answer({ data: i % 2 === 0, error: null }));
+            await vi.advanceTimersByTimeAsync(5 * 60_000);
+            expect(renewals(rpc)).toHaveLength(5);
+            expect(db.updates).toHaveLength(1);
+            expect(consoleWarn).not.toHaveBeenCalled();
+        } finally {
+            consoleWarn.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
+    // A renewal proves the process is alive, not that the handler is getting
+    // anywhere. A wedged handler must not hold its job for ever, and before
+    // renewals existed another claim took it after ten minutes.
+    it("stops vouching for a handler after a quarter of an hour", async () => {
+        vi.useFakeTimers();
+        const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            const rpc = vi.fn(async () => ({ data: true, error: null }));
+            const db = makeDb({ rpc: rpc as never });
+            const { handler, finish } = longJob();
+            const run = processClaimedJob(db as never, { "test.kind": handler }, JOB());
+            await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+            // Fourteen minutes of renewals; the fifteenth tick gives up.
+            expect(renewals(rpc)).toHaveLength(14);
+            expect(consoleWarn).toHaveBeenCalledWith(
+                "[dbq] job outlived its lease; no longer renewing",
+                expect.objectContaining({ id: "job-1", kind: "test.kind" }),
+            );
+            // The handler is not interrupted, and its write stays fenced.
+            finish();
+            await run;
+            expect(db.updates[0].filters).toMatchObject({ attempts: 1, claimed_at: "2026-08-21T00:00:01Z" });
+        } finally {
+            consoleWarn.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
+    it.each(["account.delete", "export.build", "playbook.import", "playbook.review"])(
+        "vouches for %s, which is built to run long, for an hour",
+        async (kind) => {
+            vi.useFakeTimers();
+            const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {});
+            try {
+                const rpc = vi.fn(async () => ({ data: true, error: null }));
+                const db = makeDb({ rpc: rpc as never });
+                const { handler, finish } = longJob();
+                const run = processClaimedJob(db as never, { [kind]: handler }, JOB({ kind }));
+                await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+                expect(renewals(rpc)).toHaveLength(59);
+                finish();
+                await run;
+            } finally {
+                consoleWarn.mockRestore();
+                vi.useRealTimers();
+            }
+        },
+    );
+
+    it("has no lease to renew for a job that was not claimed from the table", async () => {
+        vi.useFakeTimers();
+        try {
+            const rpc = vi.fn(async () => ({ data: true, error: null }));
+            const db = makeDb({ rpc: rpc as never });
+            const { handler, finish } = longJob();
+            const run = processClaimedJob(db as never, { "test.kind": handler }, JOB({ claimed_at: null }));
+            await vi.advanceTimersByTimeAsync(5 * 60_000);
+            expect(rpc).not.toHaveBeenCalled();
+            finish();
+            await run;
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("renews for jobs run through the pool, at the pool's interval", async () => {
+        vi.useFakeTimers();
+        try {
+            const { handler, finish } = longJob();
+            const rpc = vi.fn(async (name: string) =>
+                name === "claim_db_jobs"
+                    ? { data: rpc.mock.calls.length === 1 ? [JOB()] : [], error: null }
+                    : { data: true, error: null },
+            );
+            const db = makeDb({ rpc: rpc as never });
+            const pool = createDbJobPool(db as never, { "test.kind": handler }, {}, {
+                claimGate: createDbJobClaimGate(),
+                leaseRenewMs: 1_000,
+            });
+            await pool.fill();
+            await vi.advanceTimersByTimeAsync(3_000);
+            expect(renewals(rpc)).toHaveLength(3);
+            finish();
+            await pool.drain();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+});

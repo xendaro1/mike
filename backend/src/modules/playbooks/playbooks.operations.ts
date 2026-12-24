@@ -999,8 +999,8 @@ async function playbookSourceStorageKey(
 
 /**
  * How often work in progress (a review or an import) records on its row that
- * it is still at it. The db_jobs lease cannot carry this: the runner fences
- * every write on the claim's `claimed_at`, so a handler may not renew it, and
+ * it is still at it. The db_jobs lease cannot carry this: it is the runner's
+ * (renewed on `heartbeat_at`, with every write fenced on `claimed_at`), and
  * its 10-minute stale threshold is longer than a reader should wait to learn
  * that work stopped.
  */

@@ -7482,6 +7482,22 @@ create index if not exists db_jobs_pending_kind_idx
   on public.db_jobs (kind, run_at)
   where status = 'pending';
 
+-- 2026-12-23: a claim is a lease a live runner renews (20261223_01).
+-- `claimed_at` names the claim and is what every outcome write is fenced on,
+-- so it cannot also be the lease clock: a job that legitimately ran past
+-- p_stale_seconds was handed to a second runner while the first was still
+-- working, each run's `done` was fenced out by the next claim, and the row
+-- ended `failed` as "worker died mid-run" after max_attempts successful
+-- runs. `heartbeat_at` is that clock. The runner stamps it through
+-- renew_db_job_lease while a handler is executing; a `running` row is stale
+-- only when BOTH its claim and its last heartbeat are older than
+-- p_stale_seconds. A runner that never renews (an older release) leaves it
+-- null, which is the previous behaviour exactly; a crashed worker's job is
+-- taken back p_stale_seconds after its last renewal. Every claim clears it,
+-- so a heartbeat always belongs to the current claim.
+alter table public.db_jobs
+  add column if not exists heartbeat_at timestamptz;
+
 -- Cleanup intents survive stale claims and old workers rejecting a new kind
 -- during migration-before-code rollout. Both poll and Redis claim paths revive
 -- failed cleanup rows; ordinary jobs retain their finite attempt budgets.
@@ -7510,6 +7526,8 @@ as $$
            )
      where status = 'running'
        and claimed_at < now() - make_interval(secs => p_stale_seconds)
+       and (heartbeat_at is null
+         or heartbeat_at < now() - make_interval(secs => p_stale_seconds))
        and attempts >= max_attempts
        and kind not in ('storage.cleanup', 'document.cleanup')
     returning id
@@ -7542,6 +7560,8 @@ as $$
       select * from (select id,run_at from public.db_jobs
         where status = 'running'
           and claimed_at < now() - make_interval(secs => p_stale_seconds)
+          and (heartbeat_at is null
+            or heartbeat_at < now() - make_interval(secs => p_stale_seconds))
           and (
             attempts < max_attempts
             or kind in ('storage.cleanup', 'document.cleanup')
@@ -7555,6 +7575,7 @@ as $$
   update public.db_jobs j
      set status = 'running',
          claimed_at = now(),
+         heartbeat_at = null,
          finished_at = null,
          attempts = case
            when j.kind in ('storage.cleanup', 'document.cleanup')
@@ -7614,6 +7635,7 @@ as $$
   update public.db_jobs j
      set status = 'running',
          claimed_at = now(),
+         heartbeat_at = null,
          finished_at = null,
          attempts = case
            when j.kind in ('storage.cleanup', 'document.cleanup')
@@ -7647,6 +7669,8 @@ as $$
            and j.run_at <= now())
        or (j.status = 'running'
            and j.claimed_at < now() - make_interval(secs => p_stale_seconds)
+           and (j.heartbeat_at is null
+             or j.heartbeat_at < now() - make_interval(secs => p_stale_seconds))
            and (
              j.attempts < j.max_attempts
              or j.kind in ('storage.cleanup', 'document.cleanup')
@@ -7656,6 +7680,36 @@ $$;
 revoke all on function public.claim_db_job(uuid, integer)
   from public, anon, authenticated;
 grant execute on function public.claim_db_job(uuid, integer)
+  to service_role;
+
+-- Renew the lease on ONE claim of one job. Addressed exactly like the
+-- runner's fence (id + running + attempts + claimed_at), so a runner whose
+-- job was re-claimed, deleted or finished renews nothing and is told so
+-- (false): it may keep working, but it no longer owns the row. The clock is
+-- the database's, like the claim's, so app-host clock skew cannot shorten or
+-- stretch a lease.
+create or replace function public.renew_db_job_lease(
+  p_id uuid,
+  p_attempts integer,
+  p_claimed_at timestamptz
+)
+returns boolean
+language sql set search_path = ''
+as $$
+  with renewed as (
+    update public.db_jobs
+       set heartbeat_at = now()
+     where id = p_id
+       and status = 'running'
+       and attempts = p_attempts
+       and claimed_at = p_claimed_at
+    returning 1
+  )
+  select exists (select 1 from renewed);
+$$;
+revoke all on function public.renew_db_job_lease(uuid, integer, timestamptz)
+  from public, anon, authenticated;
+grant execute on function public.renew_db_job_lease(uuid, integer, timestamptz)
   to service_role;
 
 drop index if exists public.db_jobs_failed_cleanup_run_at_idx;
@@ -12885,5 +12939,6 @@ insert into public.schema_migrations (filename) values
   ('20261215_01_clear_unconfirmed_signup_passwords.sql'),
   ('20261215_02_upload_claim_skips_capped_users.sql'),
   ('20261215_03_enable_rls_backend_only_tables.sql'),
-  ('20261215_07_stored_credential_last_used.sql')
+  ('20261215_07_stored_credential_last_used.sql'),
+  ('20261223_01_db_job_lease_heartbeat.sql')
 on conflict (filename) do nothing;

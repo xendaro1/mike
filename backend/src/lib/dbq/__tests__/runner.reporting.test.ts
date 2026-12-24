@@ -19,6 +19,7 @@ vi.mock("../../observability/sentry", async (importOriginal) => {
 
 import { scrubEvent } from "../../observability/sentry";
 import { diagnosticErrorTags } from "../../observability/sentryPrivacy";
+import { resetSchemaOutOfDateReportsForTests } from "../../schemaOutOfDate";
 import { createDbJobClaimGate, createDbJobPool, NonRetryableJobError, processClaimedJob } from "../runner";
 /** One claim through the production pool, then wait for the claimed jobs. */
 async function claimAndRun(
@@ -287,5 +288,141 @@ describe("processClaimedJob console lines", () => {
             "[dbq] job deferred",
             expect.objectContaining({ id: "job-1" }),
         );
+    });
+});
+
+// A lease renewal runs once a minute for every job still executing, so a
+// database that is away, or one behind this build, fails it identically over
+// and over. Neither may cost more than one event, and neither is the job's
+// failure: the handler keeps running and its outcome is still recorded.
+describe("job lease renewal failure reporting", () => {
+    function leaseReports() {
+        return mocks.reportError.mock.calls.filter(
+            ([, context]) =>
+                (context as { tags?: { stage?: string } } | undefined)?.tags?.stage ===
+                "lease",
+        );
+    }
+    /** Run one job for `minutes` of renewals answered by `rpc`, then finish it. */
+    async function runFor(
+        minutes: number,
+        rpc: () => Promise<{ data: unknown; error: unknown }>,
+        over: Partial<DbJob> = {},
+    ) {
+        vi.useFakeTimers();
+        let finish!: () => void;
+        const working = new Promise<void>((resolve) => (finish = resolve));
+        const job = JOB(over);
+        const run = processClaimedJob(db(rpc) as never, { [job.kind]: () => working }, job);
+        await vi.advanceTimersByTimeAsync(minutes * 60_000);
+        finish();
+        await run;
+    }
+    const db = makeDb;
+
+    it("reports failing renewals once per attempt, as a warning with the first failure's code", async () => {
+        const failures = [
+            { code: "57014", message: "canceling statement due to statement timeout", details: null, hint: null },
+            { code: "57P01", message: "terminating connection due to administrator command", details: null, hint: null },
+            null,
+        ];
+        let call = 0;
+        // Failing, failing differently, recovering, and round again.
+        await runFor(12, async () => {
+            const error = failures[call++ % failures.length];
+            return { data: error ? null : true, error };
+        });
+
+        expect(call).toBe(12);
+        expect(leaseReports()).toHaveLength(1);
+        const [reported, context] = leaseReports()[0];
+        expect(reported).toBeInstanceOf(Error);
+        expect(diagnosticErrorTags(reported).failure_code).toBe("57014");
+        expect(context).toMatchObject({ level: "warning", tags: { component: "dbq" } });
+        // An install without Sentry learns it from the log.
+        expect(consoleWarn.mock.calls).toEqual([
+            ["[dbq] lease renewal failed; will try again", reported],
+        ]);
+        // The job itself did not fail: nothing else was reported.
+        expect(mocks.reportError).toHaveBeenCalledTimes(1);
+        expect(consoleError).not.toHaveBeenCalled();
+    });
+
+    // A connection that goes silent fails its renewal minutes later, when the
+    // job it was vouching for may long since be done.
+    it("says nothing about a renewal that fails after its job is over", async () => {
+        const silent: Array<(reason: Error) => void> = [];
+        await runFor(3, () => new Promise((_, reject) => silent.push(reject)));
+        expect(silent).toHaveLength(3);
+        silent.forEach((reject) => reject(new TypeError("fetch failed")));
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(mocks.reportError).not.toHaveBeenCalled();
+        expect(consoleWarn).not.toHaveBeenCalled();
+    });
+
+    it("reports again for a later job whose renewals fail the same way", async () => {
+        const failing = async () => ({
+            data: null,
+            error: { code: "57014", message: "canceling statement due to statement timeout", details: null, hint: null },
+        });
+        await runFor(3, failing);
+        await runFor(3, failing);
+        expect(leaseReports()).toHaveLength(2);
+    });
+
+    // Its outcome is fenced off the row and the claim that took over records
+    // its own, so there is nothing here for an operator to act on.
+    it("logs a claim that no longer owns its row, and does not report it", async () => {
+        await runFor(5, async () => ({ data: false, error: null }));
+
+        expect(mocks.reportError).not.toHaveBeenCalled();
+        expect(consoleWarn.mock.calls).toEqual([
+            [
+                "[dbq] job claim no longer owns its row; no longer renewing",
+                { id: "job-1", kind: "test.kind" },
+            ],
+        ]);
+    });
+
+    // The runner knows another claim follows and that this handler may still
+    // be running then: a wedged handler, or a kind that needs a longer lease.
+    it("reports a handler that outlives its lease once, as a warning naming the kind", async () => {
+        await runFor(40, async () => ({ data: true, error: null }));
+
+        expect(leaseReports()).toHaveLength(1);
+        const [reported, context] = leaseReports()[0];
+        expect((reported as { kind?: string }).kind).toBe("dbq.lease_expired");
+        expect(context).toMatchObject({
+            level: "warning",
+            tags: { component: "dbq", stage: "lease", job_kind: "test.kind" },
+            extra: { job_id: "job-1" },
+        });
+        expect(mocks.reportError).toHaveBeenCalledTimes(1);
+        expect(consoleError).not.toHaveBeenCalled();
+    });
+
+    it("files one schema-out-of-date event, however many jobs run, for a database without the renewal function", async () => {
+        resetSchemaOutOfDateReportsForTests();
+        const missing = async () => ({
+            data: null,
+            error: {
+                code: "PGRST202",
+                message: "Could not find the function public.renew_db_job_lease(p_attempts, p_claimed_at, p_id) in the schema cache",
+                details: null,
+                hint: null,
+            },
+        });
+        await runFor(5, missing);
+        await runFor(5, missing, { id: "job-2", kind: "test.other-kind" });
+
+        expect(leaseReports()).toHaveLength(1);
+        const [reported] = leaseReports()[0];
+        expect((reported as { kind?: string }).kind).toBe("schema_out_of_date");
+        expect(diagnosticErrorTags(reported).failure_code).toBe("PGRST202");
+        expect(consoleWarn).toHaveBeenCalledWith(
+            expect.stringContaining("[schema-out-of-date] dbq.lease"),
+        );
+        expect(consoleError).not.toHaveBeenCalled();
     });
 });

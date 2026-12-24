@@ -7,7 +7,8 @@ function positiveNumber(name: string, fallback: number): number {
   return Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
-// A DB claim becomes stale after ten minutes. Reserve time for I/O too.
+// Kept well inside the ten minutes a DB claim lasts without a renewal, with
+// time left for I/O.
 export const extractionTimeoutMs = () => Math.min(positiveNumber("EXTRACTION_TIMEOUT_MS", 180_000), 300_000);
 export const extractionMemoryMb = () => Math.min(65_536, Math.max(1, Math.floor(positiveNumber("EXTRACTION_MAX_MEMORY_MB", 1024))));
 

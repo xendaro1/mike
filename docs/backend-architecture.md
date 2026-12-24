@@ -301,6 +301,30 @@ not mutate a global handler map. `lib/dbq/` owns delivery, claiming, retries, an
 retention; domain job bodies live with documents, tabular, user, audit, and memory.
 BullMQ workers are transport adapters to those same domain operations.
 
+A claimed `db_jobs` row is a lease. The runner renews it once a minute while the
+handler is executing (`renew_db_job_lease` stamps `heartbeat_at`), and the claim
+SQL takes a `running` row back only when both its claim and its last renewal are
+ten minutes old, so the threshold detects a silent worker rather than a job that
+takes longer than ten minutes. `claimed_at` is the fencing token for outcome
+writes and is never moved.
+
+The runner renews for 15 minutes, or for an hour for the kinds built to run long
+(`LONG_RUNNING_KINDS` in `lib/dbq/runner.ts`: account deletion, export builds,
+playbook reviews and imports). Past that the handler is presumed wedged: the
+runner reports `dbq.lease_expired` and stops renewing, and another claim takes
+the job ten minutes after the last renewal, as it does for a dead worker. That is
+about 24 minutes after the claim, or 69 for the long kinds. The lease is therefore
+both how long a hung handler keeps its job and how long a healthy one may take:
+nothing stops a slow `extraction.extract` or `memory.consolidate` at 24 minutes,
+and one that is still working then is run again beside itself. Give a kind the
+long lease only if its work can legitimately take that long.
+
+Two consequences to keep in mind: a job whose worker dies is claimed again ten
+minutes after its last renewal, not after its claim; and handlers stay
+idempotent, because a crash, or a handler that outlives its lease, still runs the
+whole job again. Sibling rows a handler claims itself (the `document.cleanup`
+coalescer) are not renewed.
+
 Stale-work sweeps live in documents and tabular. `jobs/maintenance.ts` composes
 them. Account erasure and export orchestration live in `application/`, with
 queue adapters in `application/jobs/`. The registry imports these adapters directly.

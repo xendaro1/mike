@@ -286,7 +286,8 @@ reruns from the row: a review always uses the rules snapshot stored on its
 run.
 
 - **Restarts.** A job whose worker dies is claimed again once its lease goes
-  stale (ten minutes) and runs the work from the start. A finished row is left
+  stale (ten minutes after the worker last renewed it, see "Background jobs"
+  in `docs/backend-architecture.md`) and runs the work from the start. A finished row is left
   alone, and results are written only while the row is still `running`, so two
   claims of one job cannot both record an outcome. A re-run's tracked changes
   are refused if an earlier run already revised the document.
