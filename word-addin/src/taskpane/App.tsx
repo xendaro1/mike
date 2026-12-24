@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useAuth } from "./auth/useAuth";
 import { LoginPage } from "./auth/LoginPage";
 import { ApiKeyBanner } from "./components/shell/ApiKeyBanner";
@@ -7,7 +7,7 @@ import { DocumentActions } from "./components/quick-actions/DocumentActions";
 import { ChatHistoryPage } from "./components/history/ChatHistoryPage";
 import { SkillPicker } from "./components/skills/SkillPicker";
 import { Spinner } from "../shared/ui/spinner";
-import type { Message, Skill } from "./types";
+import type { Skill } from "./types";
 import {
   FloatingHeader,
   type AddinSection,
@@ -20,7 +20,7 @@ import {
   useWordEditApplyMode,
 } from "./lib/wordChatSettings";
 import { useWordDocumentIdentity } from "./lib/wordDocumentIdentity";
-import { clearLocalWordChats } from "./lib/localWordChats";
+import { useChatSession } from "./hooks/useChatSession";
 import type {
   ReasoningLevel,
   WordChatOpenHandler,
@@ -139,22 +139,27 @@ function TaskPane({
   editApplyMode,
   onEditApplyModeChange,
 }: TaskPaneProps): React.ReactElement {
-  const [chatSessionKey, setChatSessionKey] = useState(0);
-  const [chatId, setChatId] = useState<string | null>(null);
-  const [chatModel, setChatModel] = useState<string | null>(null);
+  const {
+    chatSessionKey,
+    chatId,
+    chatModel,
+    setChatModel,
+    chatReasoningLevel,
+    setChatReasoningLevel,
+    chatInSession,
+    initialMessages,
+    resumeTurnId,
+    handleChatIdChange,
+    markChatStarted,
+    openChat,
+    resetChat,
+    clearLocalChats,
+  } = useChatSession(wordChatStorage, wordChatOwnerId);
   const [lastSelectedChatModel, setLastSelectedChatModel] = useState<
     string | null
   >(null);
-  const [chatReasoningLevel, setChatReasoningLevel] =
-    useState<ReasoningLevel | null>(null);
   const [lastSelectedReasoningLevel, setLastSelectedReasoningLevel] =
     useState<ReasoningLevel>("high");
-  const [chatInSession, setChatInSession] = useState(false);
-  const [initialMessages, setInitialMessages] = useState<Message[]>([]);
-  // The turn the opened chat still has running on the server, if any. The
-  // panel attaches to it once its session has mounted; it is per-session, so
-  // it travels with `chatSessionKey`.
-  const [resumeTurnId, setResumeTurnId] = useState<string | null>(null);
   const [skillPageSelection, setSkillPageSelection] =
     useState<Skill | null>(null);
   const [skillDetailsOpen, setSkillDetailsOpen] = useState(false);
@@ -167,11 +172,6 @@ function TaskPane({
     id: string;
     title: string;
   } | null>(null);
-  const handleChatIdChange = useCallback((nextChatId: string) => {
-    setChatId(nextChatId);
-    setChatInSession(true);
-  }, []);
-  const markChatStarted = useCallback(() => setChatInSession(true), []);
 
   const renderSection = (): React.ReactElement => {
     switch (selectedSection) {
@@ -207,39 +207,21 @@ function TaskPane({
             storageMode={wordChatStorage}
             onStorageModeChange={async (mode) => {
               await onStorageModeChange(mode);
-              setChatId(null);
-              setChatModel(null);
-              setChatReasoningLevel(null);
-              setChatInSession(false);
-              setInitialMessages([]);
-              setResumeTurnId(null);
-              setChatSessionKey((current) => current + 1);
+              resetChat();
             }}
-            onClearLocalChats={() => clearLocalWordChats(wordChatOwnerId)}
+            onClearLocalChats={clearLocalChats}
           />
         );
     }
   };
 
-  const openSelectedChat: WordChatOpenHandler = (
-    selectedChatId,
-    messages,
-    model,
-    reasoningLevel,
-    activeTurnId,
-  ): void => {
+  const openSelectedChat: WordChatOpenHandler = (...chat): void => {
     setSelectedSection("chat");
     setSkillPageSelection(null);
     setSkillDetailsOpen(false);
     setSkillDeleteConfirmOpen(false);
     setChatSkill(null);
-    setChatId(selectedChatId);
-    setChatModel(model);
-    setChatReasoningLevel(reasoningLevel);
-    setChatInSession(true);
-    setInitialMessages(messages);
-    setResumeTurnId(activeTurnId ?? null);
-    setChatSessionKey((current) => current + 1);
+    openChat(...chat);
   };
 
   const changeSection = (section: AddinSection): void => {
@@ -258,13 +240,7 @@ function TaskPane({
     setSkillDetailsOpen(false);
     setSkillDeleteConfirmOpen(false);
     setChatSkill(null);
-    setChatId(null);
-    setChatModel(null);
-    setChatReasoningLevel(null);
-    setChatInSession(false);
-    setInitialMessages([]);
-    setResumeTurnId(null);
-    setChatSessionKey((current) => current + 1);
+    resetChat();
   };
 
   const useSelectedSkill = (): void => {
