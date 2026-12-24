@@ -6,6 +6,7 @@ import { getCourtListenerConnector, setCourtListenerConnectorEnabled, saveCourtL
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AssistantEvent, Chat } from "@/app/components/shared/types";
 import { subscribeTabularReviewChanges } from "./tabularReviewChanges";
+import { subscribeProjectChanges } from "./projectChanges";
 import { getTabularReviewHistoryStatuses } from "./mikeApi";
 
 // Backend 5xx responses are reported to Sentry from the client with the
@@ -43,9 +44,13 @@ import {
     createSkill,
     deleteAccount,
     deleteAllChats,
+    deleteAllData,
+    deleteAllLibrary,
     deleteAllMemories,
+    deleteAllPlaybooks,
     setOrgMemberDataPolicy,
     deleteAllProjects,
+    deleteAllSkills,
     deleteAllTabularReviews,
     deleteChat,
     leaveChat,
@@ -2194,6 +2199,22 @@ describe("tabular review CRUD", () => {
         } finally { unsubscribe(); }
     });
 
+    it("refreshes project lists after successful project writes, but not a refused one", async () => {
+        const listener = vi.fn();
+        const unsubscribe = subscribeProjectChanges(listener);
+        try {
+            fetchMock.mockImplementation(async () => jsonResponse({ id: "p1" }));
+            await createProject("Matter");
+            await updateProject("p1", { name: "Renamed" });
+            await deleteProject("p1");
+            await deleteAllProjects();
+            expect(listener).toHaveBeenCalledTimes(4);
+            fetchMock.mockResolvedValueOnce(jsonResponse({ detail: "Forbidden" }, { status: 403 }));
+            await expect(updateProject("p1", { name: "Refused" })).rejects.toThrow();
+            expect(listener).toHaveBeenCalledTimes(4);
+        } finally { unsubscribe(); }
+    });
+
     it("createTabularReview posts the folder grouping mode through unchanged", async () => {
         fetchMock.mockResolvedValue(jsonResponse({ id: "r1" }));
 
@@ -2656,6 +2677,30 @@ describe("thin endpoint wrappers", () => {
             name: "deleteAllMemories in an organization workspace",
             call: () => deleteAllMemories("org-1"),
             url: "/user/memories?workspace=org-1",
+            method: "DELETE",
+        },
+        {
+            name: "deleteAllLibrary",
+            call: () => deleteAllLibrary(),
+            url: "/user/library",
+            method: "DELETE",
+        },
+        {
+            name: "deleteAllPlaybooks in an organization workspace",
+            call: () => deleteAllPlaybooks("org-1"),
+            url: "/user/playbooks?workspace=org-1",
+            method: "DELETE",
+        },
+        {
+            name: "deleteAllSkills in Personal",
+            call: () => deleteAllSkills("personal"),
+            url: "/user/skills?workspace=personal",
+            method: "DELETE",
+        },
+        {
+            name: "deleteAllData in an organization workspace",
+            call: () => deleteAllData("org-1"),
+            url: "/user/data?workspace=org-1",
             method: "DELETE",
         },
         {
