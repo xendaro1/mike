@@ -253,9 +253,10 @@ function SkillPreview({
                         <button
                             type="button"
                             onClick={onClear}
+                            aria-label="Clear selected skill"
                             className={`rounded-md p-1 text-gray-400 transition-colors hover:text-gray-600 ${LIQUID_GLASS_HOVER_CLASS}`}
                         >
-                            <X className="h-3.5 w-3.5" />
+                            <X aria-hidden="true" className="h-3.5 w-3.5" />
                         </button>
                     ) : null}
                 </div>

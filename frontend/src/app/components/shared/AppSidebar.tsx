@@ -701,13 +701,16 @@ export function AppSidebar({ isOpen, onToggle }: AppSidebarProps) {
                             {/* Recent Projects */}
                             <div>
                                 <button
+                                    type="button"
                                     onClick={() => setProjectsCollapsed((v) => !v)}
+                                    aria-expanded={!projectsCollapsed}
                                     className={`mb-2 flex w-full items-center justify-between rounded-md px-1.5 text-xs font-semibold text-gray-500 transition-colors hover:text-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500/40 ${
                                         shouldAnimate ? "sidebar-fade-in" : ""
                                     }`}
                                 >
                                     <span>Recent Projects</span>
                                     <ChevronDown
+                                        aria-hidden="true"
                                         className={`h-3.5 w-3.5 transition-transform ${
                                             projectsCollapsed ? "-rotate-90" : ""
                                         }`}

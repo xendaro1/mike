@@ -897,21 +897,25 @@ export function PdfView({
                         className={`absolute bottom-4 right-4 flex items-center gap-px rounded-full px-1 py-1 ${LIQUID_GLASS_TRANSLUCENT_CLASS}`}
                     >
                         <button
+                            type="button"
                             onClick={handleZoomOut}
                             disabled={zoom <= ZOOM_MIN}
+                            aria-label="Zoom out"
                             className="flex items-center justify-center w-7 h-7 rounded-full text-gray-600 hover:bg-white/80 disabled:opacity-30 transition-colors"
                         >
-                            <ZoomOut className="h-3.5 w-3.5" />
+                            <ZoomOut aria-hidden="true" className="h-3.5 w-3.5" />
                         </button>
                         <span className="text-xs font-medium text-gray-600 tabular-nums w-9 text-center select-none">
                             {Math.round(zoom * 100)}%
                         </span>
                         <button
+                            type="button"
                             onClick={handleZoomIn}
                             disabled={zoom >= ZOOM_MAX}
+                            aria-label="Zoom in"
                             className="flex items-center justify-center w-7 h-7 rounded-full text-gray-600 hover:bg-white/80 disabled:opacity-30 transition-colors"
                         >
-                            <ZoomIn className="h-3.5 w-3.5" />
+                            <ZoomIn aria-hidden="true" className="h-3.5 w-3.5" />
                         </button>
                     </div>
                 </>

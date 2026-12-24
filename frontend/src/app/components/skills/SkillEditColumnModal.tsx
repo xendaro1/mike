@@ -178,9 +178,10 @@ export function SkillEditColumnModal({ column, onClose, onSave, onDelete }: Prop
                                     type="button"
                                     onClick={() => setPresetsOpen((v) => !v)}
                                     title="Column presets"
+                                    aria-expanded={presetsOpen}
                                     className="mt-1.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100/70 hover:text-gray-700"
                                 >
-                                    <ChevronDown className={`h-4 w-4 transition-transform ${presetsOpen ? "rotate-180" : ""}`} />
+                                    <ChevronDown aria-hidden="true" className={`h-4 w-4 transition-transform ${presetsOpen ? "rotate-180" : ""}`} />
                                 </button>
                                 {presetsOpen && (
                                     <div className={`absolute left-0 right-0 top-full z-50 mt-1 max-h-64 overflow-y-auto rounded-xl ${LIQUID_GLASS_FLOAT_CLASS}`}>
@@ -249,9 +250,10 @@ export function SkillEditColumnModal({ column, onClose, onSave, onDelete }: Prop
                                             <button
                                                 type="button"
                                                 onClick={() => update({ tags: draft.tags.filter((t) => t !== tag) })}
+                                                aria-label={`Remove tag ${tag}`}
                                                 className="text-gray-400 hover:text-gray-600"
                                             >
-                                                <X className="h-2.5 w-2.5" />
+                                                <X aria-hidden="true" className="h-2.5 w-2.5" />
                                             </button>
                                         </span>
                                     ))}

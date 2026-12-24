@@ -228,19 +228,22 @@ export function TREditColumnMenu({
         <div className="relative shrink-0" onClick={(e) => e.stopPropagation()}>
             <button
                 ref={buttonRef}
+                type="button"
                 onClick={(e) => {
                     e.stopPropagation();
                     if (disabled) return;
                     setOpen((v) => !v);
                 }}
                 disabled={disabled}
+                aria-label={`Column options for ${column.name}`}
+                aria-expanded={open}
                 className={`flex h-4 w-4 items-center justify-center rounded transition-colors ${
                     disabled
                         ? "text-gray-300 cursor-default"
                         : "text-gray-400 hover:bg-gray-100 hover:text-gray-600"
                 }`}
             >
-                <MoreHorizontal className="h-4 w-4" />
+                <MoreHorizontal aria-hidden="true" className="h-4 w-4" />
             </button>
 
             {open &&
@@ -351,9 +354,10 @@ export function TREditColumnMenu({
                                                     ),
                                                 )
                                             }
+                                            aria-label={`Remove tag ${tag}`}
                                             className="text-gray-400 hover:text-gray-600"
                                         >
-                                            <X className="h-2 w-2" />
+                                            <X aria-hidden="true" className="h-2 w-2" />
                                         </button>
                                     </span>
                                 ))}

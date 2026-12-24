@@ -120,6 +120,19 @@ describe("AppSidebar failures", () => {
         ).toBeInTheDocument();
     });
 
+    it("says whether Recent Projects is expanded", async () => {
+        const user = userEvent.setup();
+        renderSidebar();
+        const toggle = screen.getByRole("button", { name: "Recent Projects" });
+        expect(await screen.findByText("No projects yet")).toBeInTheDocument();
+        expect(toggle).toHaveAttribute("aria-expanded", "true");
+
+        await user.click(toggle);
+
+        expect(toggle).toHaveAttribute("aria-expanded", "false");
+        expect(screen.queryByText("No projects yet")).toBeNull();
+    });
+
     it("shows a project created after the list loaded", async () => {
         vi.mocked(listProjectsPage).mockResolvedValue([]);
         renderSidebar();

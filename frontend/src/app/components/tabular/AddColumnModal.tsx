@@ -324,9 +324,11 @@ export function AddColumnModal({
                                                 )
                                             }
                                             title="Column presets"
+                                            aria-expanded={presetsOpenIndex === index}
                                             className="mt-1.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700"
                                         >
                                             <ChevronDown
+                                                aria-hidden="true"
                                                 className={`h-4 w-4 transition-transform ${presetsOpenIndex === index ? "rotate-180" : ""}`}
                                             />
                                         </button>
@@ -429,9 +431,10 @@ export function AddColumnModal({
                                                                 },
                                                             )
                                                         }
+                                                        aria-label={`Remove tag ${tag}`}
                                                         className="text-gray-400 hover:text-gray-600"
                                                     >
-                                                        <X className="h-2.5 w-2.5" />
+                                                        <X aria-hidden="true" className="h-2.5 w-2.5" />
                                                     </button>
                                                 </span>
                                             ))}

@@ -176,6 +176,9 @@ describe("ChatInput skill slash commands", () => {
         expect(input).toHaveValue("");
         expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
         expect(screen.getByText("Contract Intake")).toBeInTheDocument();
+        expect(
+            screen.getByRole("button", { name: "Remove skill Contract Intake" }),
+        ).toBeInTheDocument();
 
         await user.type(input, "Review this agreement");
         await user.keyboard("{Enter}");

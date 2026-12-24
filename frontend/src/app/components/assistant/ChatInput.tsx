@@ -790,9 +790,10 @@ function ChatInputForChatImpl(
                                         onClick={() =>
                                             setSelectedSkill(null)
                                         }
-                                        className="rounded-full p-0.5 ml-0.5 text-white/60 hover:text-white hover:bg-white/20 transition-colors"
+                                        aria-label={`Remove skill ${selectedSkill.title}`}
+                                        className="rounded-full p-0.5 ml-0.5 text-white/60 hover:text-white hover:bg-white/20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
                                     >
-                                        <X className="h-2.5 w-2.5" />
+                                        <X aria-hidden="true" className="h-2.5 w-2.5" />
                                     </button>
                                 </div>
                             )}
