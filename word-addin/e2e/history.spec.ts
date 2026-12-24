@@ -208,6 +208,45 @@ test("history reports a failed request and retries it", async ({
   expect(attempts).toBe(2);
 });
 
+test("header dropdown keeps its matches when an older page fails", async ({
+  addin,
+  page,
+}) => {
+  const requests: { limit: number; offset: number }[] = [];
+  await mockPaginatedHistory(page, 37, requests);
+  let failures = 0;
+  await page.route("**/word-chat?*", async (route, request) => {
+    const params = new URL(request.url()).searchParams;
+    if (params.get("offset") !== "10" || failures > 0) return route.fallback();
+    failures += 1;
+    await route.fulfill({
+      status: 503,
+      contentType: "application/json",
+      body: JSON.stringify({ detail: "History temporarily unavailable" }),
+    });
+  });
+  await addin.gotoTaskpane({ token: TOKEN });
+  await addin.expectAuthedShell();
+  await page.getByRole("button", { name: "Chat history" }).click();
+  const list = page.getByTestId("chat-history-list-10");
+  await expect(list.getByRole("menuitem")).toHaveCount(10);
+
+  await page.getByRole("searchbox", { name: "Search chats" }).fill("Chat 3");
+  await expect(list.getByRole("alert")).toBeVisible();
+  await expect(list.getByRole("menuitem", { name: /Chat 3/ })).toBeVisible();
+  expect(failures).toBe(1);
+
+  await list.getByRole("button", { name: "Retry" }).click();
+  await expect(list.getByRole("menuitem", { name: /Chat 37/ })).toBeVisible();
+  await expect(list.getByRole("menuitem")).toHaveCount(9);
+  await expect(list.getByRole("alert")).toHaveCount(0);
+  // The failed page again, not the whole list from its start.
+  expect(requests).toEqual([
+    { limit: 11, offset: 0 },
+    { limit: 100, offset: 10 },
+  ]);
+});
+
 test("a dismissed history load cannot replace a newer chat selection", async ({
   addin,
   page,

@@ -60,7 +60,10 @@ export interface ChatHistoryDropdownUIProps {
 
     loading?: boolean;
     loadingLabel?: string;
-    /** The list could not be loaded. Replaces the rows. */
+    /**
+     * The list, or its next page, could not be loaded. Shown after the rows
+     * there are, which stay usable, or in their place when there are none.
+     */
     error?: string | null;
     onRetry?: () => void;
     /** A failure that leaves the rows usable, e.g. one chat failed to open. */
@@ -75,7 +78,8 @@ export interface ChatHistoryDropdownUIProps {
      * Loads the next page. Called as the list is scrolled to its end, and
      * during a search whenever the matches so far do not fill the list, so
      * pass it only while there is a page left. A page that fails has to be
-     * reported through `error`: a search does not ask again until it clears.
+     * reported through `error`: nothing asks again until it clears, which is
+     * what `onRetry` is for.
      */
     onReachEnd?: () => void;
     loadingMore?: boolean;
@@ -150,6 +154,23 @@ export function ChatHistoryDropdownUI({
     // The rows are only the matches among the loaded pages.
     const searchingFurther = query.trim() !== "" && onReachEnd !== undefined;
 
+    const failure = error ? (
+        <div className="flex flex-col items-start gap-1 px-2 py-1.5">
+            <p role="alert" className="text-xs text-red-600">
+                {error}
+            </p>
+            {onRetry && (
+                <button
+                    type="button"
+                    onClick={onRetry}
+                    className="rounded-md text-xs font-medium text-gray-700 underline-offset-2 transition-colors hover:text-gray-950 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
+                >
+                    Retry
+                </button>
+            )}
+        </div>
+    ) : null;
+
     // Typing starts in the search field, not on the menu or its first chat.
     // The menu takes focus as it opens, so this runs just after.
     useEffect(() => {
@@ -206,7 +227,11 @@ export function ChatHistoryDropdownUI({
                     className={`max-h-48 min-h-0 overflow-y-auto p-1 ${DROPDOWN_ROWS_CLASS}`}
                     onScroll={(event) => {
                         listProps?.onScroll?.(event);
-                        if (onReachEnd && isAtListEnd(event.currentTarget)) {
+                        if (
+                            onReachEnd &&
+                            !error &&
+                            isAtListEnd(event.currentTarget)
+                        ) {
                             onReachEnd();
                         }
                     }}
@@ -224,21 +249,8 @@ export function ChatHistoryDropdownUI({
                             {notice}
                         </p>
                     )}
-                    {error ? (
-                        <div className="flex flex-col items-start gap-1 px-2 py-1.5">
-                            <p role="alert" className="text-xs text-red-600">
-                                {error}
-                            </p>
-                            {onRetry && (
-                                <button
-                                    type="button"
-                                    onClick={onRetry}
-                                    className="rounded-md text-xs font-medium text-gray-700 underline-offset-2 transition-colors hover:text-gray-950 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
-                                >
-                                    Retry
-                                </button>
-                            )}
-                        </div>
+                    {failure && items.length === 0 ? (
+                        failure
                     ) : loading ? (
                         <p role="status" className={STATUS_TEXT_CLASS}>
                             {loadingLabel}
@@ -295,6 +307,7 @@ export function ChatHistoryDropdownUI({
                                     Loading more chats…
                                 </p>
                             )}
+                            {failure}
                             {footer && (
                                 <p className={STATUS_TEXT_CLASS}>{footer}</p>
                             )}

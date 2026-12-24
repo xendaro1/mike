@@ -116,6 +116,44 @@ describe("searching the task pane's chat history", () => {
         ).toBeInTheDocument();
     });
 
+    it("keeps the matches it has when an older page fails", async () => {
+        serve(chats(45, { 3: "Lease A", 30: "Lease B" }));
+        const { rerender } = render(list(""));
+        await screen.findByRole("button", { name: /Chat 19/ });
+
+        let fail: () => void = () => {};
+        listCloudWordChats.mockReturnValueOnce(
+            new Promise((_resolve, reject) => {
+                fail = () => reject(new Error("offline"));
+            }),
+        );
+        rerender(list("lease"));
+        await waitFor(() => expect(pages()).toHaveLength(2));
+        fail();
+
+        await screen.findByRole("alert");
+        expect(screen.getByRole("button", { name: /Lease A/ })).toBeEnabled();
+        rerender(list("lease a"));
+        expect(screen.getByRole("button", { name: /Lease A/ })).toBeEnabled();
+        expect(pages()).toHaveLength(2);
+
+        // Retry asks for the page that failed, and leaves the matches alone.
+        rerender(list("lease"));
+        await userEvent
+            .setup()
+            .click(screen.getByRole("button", { name: "Retry" }));
+        expect(screen.getByRole("button", { name: /Lease A/ })).toBeEnabled();
+        expect(
+            await screen.findByRole("button", { name: /Lease B/ }),
+        ).toBeInTheDocument();
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+        expect(pages()).toEqual([
+            [21, 0],
+            [100, 20],
+            [100, 20],
+        ]);
+    });
+
     it("moves on past a page of chats it already has", async () => {
         // 99 chats are started elsewhere while the search is reading, so the
         // third page answers with rows the second one already brought.

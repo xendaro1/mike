@@ -146,13 +146,30 @@ function ChatHistoryListView({
     );
   }, [chats, search]);
 
+  // After the rows there are, which stay usable, or in their place.
+  const failure = error ? (
+    <div className="flex flex-col items-center gap-2 px-4 py-3 text-center">
+      <p role="alert" className="text-xs text-destructive">
+        {error}
+      </p>
+      <button
+        type="button"
+        onClick={retry}
+        className="rounded-md bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-200"
+      >
+        Retry
+      </button>
+    </div>
+  ) : null;
+
   return (
     <div
       ref={listRef}
       data-testid={`chat-history-list-${pageSize}`}
       className={cn("min-h-0 overflow-y-auto", className)}
       onScroll={(event) => {
-        if (isAtListEnd(event.currentTarget)) loadNextPage();
+        // After a failure only Retry asks again.
+        if (!error && isAtListEnd(event.currentTarget)) loadNextPage();
       }}
     >
       {openError && (
@@ -160,19 +177,8 @@ function ChatHistoryListView({
           {openError}
         </p>
       )}
-      {error ? (
-        <div className="flex min-h-32 flex-col items-center justify-center gap-2 px-4 text-center">
-          <p role="alert" className="text-xs text-destructive">
-            {error}
-          </p>
-          <button
-            type="button"
-            onClick={retry}
-            className="rounded-md bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-200"
-          >
-            Retry
-          </button>
-        </div>
+      {failure && filteredChats.length === 0 ? (
+        <div className="flex min-h-32 flex-col justify-center">{failure}</div>
       ) : loading ? (
         <div className="flex min-h-32 items-center justify-center">
           <Spinner label="Loading chats…" />
@@ -225,6 +231,7 @@ function ChatHistoryListView({
               <Spinner label="Loading more chats…" />
             </div>
           )}
+          {failure}
           {!hasMore && chats.length > pageSize && (
             <p className="py-3 text-center text-[10px] text-gray-400">
               All chats loaded

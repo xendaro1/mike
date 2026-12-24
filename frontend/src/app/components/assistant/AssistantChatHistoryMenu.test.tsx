@@ -180,6 +180,36 @@ describe("searching the assistant's chat history", () => {
         ).toBeInTheDocument();
     });
 
+    it("keeps the matches it has when an older page fails", async () => {
+        mocks.history.chats = [makeChat(0), makeChat(1, "Lease A")];
+        mocks.listChats.mockRejectedValue(
+            new MikeApiError({ message: "relation boom", status: 500 }),
+        );
+        const { onLoad } = renderMenu();
+
+        const user = await searchFor("lease");
+        await screen.findByRole("alert");
+        expect(
+            screen.getByRole("menuitem", { name: /Lease A/ }),
+        ).toBeInTheDocument();
+
+        // Another query still searches what is loaded, and asks for nothing.
+        await searchFor("lease a");
+        expect(
+            screen.getByRole("menuitem", { name: /Lease A/ }),
+        ).toBeInTheDocument();
+        expect(mocks.listChats).toHaveBeenCalledTimes(1);
+
+        await searchFor("lease");
+        serve([makeChat(0), makeChat(1, "Lease A"), makeChat(30, "Lease B")]);
+        await user.click(screen.getByRole("button", { name: "Retry" }));
+        await screen.findByRole("menuitem", { name: /Lease B/ });
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+        await user.click(screen.getByRole("menuitem", { name: /Lease A/ }));
+        expect(onLoad).toHaveBeenCalledWith("chat-1");
+    });
+
     it("drops an answer for a workspace that is no longer active", async () => {
         let answer: (chats: Chat[]) => void = () => {};
         mocks.listChats.mockReturnValueOnce(

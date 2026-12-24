@@ -17,6 +17,7 @@ export interface PaginatedChatsState {
   hasMore: boolean;
   /** Loads the next page: the list's usual number of chats, or `limit`. */
   loadMore: (limit?: number) => void;
+  /** Asks again for the page that failed, or else reloads the list. */
   retry: () => void;
 }
 
@@ -179,8 +180,11 @@ export function usePaginatedChats(
   }, [active, hasMore, pageSize]);
 
   const retry = useCallback((): void => {
-    setRevision((current) => current + 1);
-  }, []);
+    // More to load means the first page is in: an older one failed, and the
+    // chats already listed stay where they are.
+    if (error && hasMore) loadMore(nextLimitRef.current);
+    else setRevision((current) => current + 1);
+  }, [error, hasMore, loadMore]);
 
   // A list that failed on an unchecked session reloads once it is back.
   useEffect(() => onSessionRecovered(retry), [retry]);

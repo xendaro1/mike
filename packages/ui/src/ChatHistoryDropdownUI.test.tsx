@@ -63,16 +63,42 @@ describe("ChatHistoryDropdownUI", () => {
         ).toBeVisible();
     });
 
-    it("replaces the rows with a failure and retries it", () => {
+    it("shows a failure in place of rows it does not have and retries it", () => {
         const onRetry = vi.fn();
-        renderMenu({ error: "History unavailable", onRetry });
+        renderMenu({ items: [], error: "History unavailable", onRetry });
 
         expect(screen.getByRole("alert")).toHaveTextContent(
             "History unavailable",
         );
-        expect(screen.queryByRole("menuitem")).toBeNull();
+        expect(screen.queryByText("No chats yet.")).toBeNull();
         fireEvent.click(screen.getByRole("button", { name: "Retry" }));
         expect(onRetry).toHaveBeenCalledOnce();
+    });
+
+    it("keeps the rows it has when the next page fails", () => {
+        const onRetry = vi.fn();
+        const onReachEnd = vi.fn();
+        const { onSelect } = renderMenu({
+            error: "History unavailable",
+            onRetry,
+            onReachEnd,
+        });
+
+        const alert = screen.getByRole("alert");
+        expect(alert).toHaveTextContent("History unavailable");
+        const lastRow = screen.getByRole("menuitem", { name: "NDA triage" });
+        expect(
+            lastRow.compareDocumentPosition(alert) &
+                Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+        // Retry asks for the page again; scrolling past the failure does not.
+        fireEvent.scroll(lastRow.parentElement!);
+        expect(onReachEnd).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+        expect(onRetry).toHaveBeenCalledOnce();
+
+        fireEvent.click(screen.getByRole("menuitem", { name: /Lease review/ }));
+        expect(onSelect).toHaveBeenCalledWith("a");
     });
 
     it("shows the loading and empty states", () => {
