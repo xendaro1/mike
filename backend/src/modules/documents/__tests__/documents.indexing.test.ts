@@ -34,7 +34,10 @@ describe("version text extraction", () => {
   it("returns a busy claim to Postgres without download, terminal failure, or spending its last attempt", async () => {
     let release!: () => void;
     const held = withBackgroundExtraction({}, () => new Promise<void>((resolve) => { release = resolve; }));
-    const fake = scriptedDb([{ table: "db_jobs", op: "update" }]);
+    // The wait for capacity is as long as the runner's lease-renewal interval,
+    // so the claim renews its lease once before it is handed back. The
+    // renewal names the same claim and leaves the fence untouched.
+    const fake = scriptedDb([{ rpc: "renew_db_job_lease", data: true }, { table: "db_jobs", op: "update" }]);
     vi.useFakeTimers();
     const claimed = { ...job, status: "running" as const, attempts: 3, claimed_at: "2026-10-27T00:00:00Z" };
     try {
@@ -42,8 +45,9 @@ describe("version text extraction", () => {
       await vi.advanceTimersByTimeAsync(60_000);
       await processing;
       expect(mocks.download).not.toHaveBeenCalled();
-      expect(fake.calls[0].payload).toMatchObject({ status: "pending", attempts: 2 });
-      expect(fake.calls[0].filters).toEqual(expect.arrayContaining([
+      expect(fake.calls[0].args).toEqual({ p_id: "job", p_attempts: 3, p_claimed_at: claimed.claimed_at });
+      expect(fake.calls[1].payload).toMatchObject({ status: "pending", attempts: 2 });
+      expect(fake.calls[1].filters).toEqual(expect.arrayContaining([
         ["eq", "id", "job"], ["eq", "status", "running"], ["eq", "attempts", 3], ["eq", "claimed_at", claimed.claimed_at],
       ]));
       fake.done();

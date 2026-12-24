@@ -94,9 +94,11 @@ async function loadRow(
  *
  * A row that is gone or no longer running is finished: nothing to do. A
  * re-claimed job (attempts > 1) whose row is still being heartbeated is a job
- * the runner took back from a worker that is in fact alive — the db_jobs
- * lease is shorter than a long review — so it defers rather than run the
- * model a second time beside it.
+ * the runner took back from a worker that is in fact alive — its db_jobs
+ * lease lapsed because renewals did not reach the database, or the runner
+ * or database predates lease renewal — so it defers rather than run the
+ * model a second time beside it. Work older than PLAYBOOK_MAX_ATTENDED_MS is
+ * not deferred to: by then the runner has normally stopped renewing as well.
  */
 async function claimRow(
   db: Db,

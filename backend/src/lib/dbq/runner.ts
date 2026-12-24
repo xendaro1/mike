@@ -39,6 +39,7 @@ import {
 } from "../observability/pollFailureGate";
 import { asReportableError, withResponseStatus } from "../httpError";
 import { log, tpl } from "../log";
+import { reportSchemaOutOfDateOnce } from "../schemaOutOfDate";
 
 /**
  * Poll cadence depends on the driver: with Redis configured, BullMQ delivers
@@ -72,12 +73,58 @@ const defaultClaimGate = createDbJobClaimGate();
 
 const CLAIM_BATCH = 5;
 /**
- * A "running" job whose claim is older than this is presumed crashed.
+ * A "running" job is presumed crashed once its claim AND its last lease
+ * renewal (see LEASE_RENEW_MS) are both older than this.
  * Exported because a handler that claims sibling rows of its own kind (the
  * document.cleanup coalescer) has to use the same stale threshold this loop
- * does, or the two disagree about who owns a row.
+ * does. Those sibling claims are not renewed: only the row the runner
+ * dispatched is, so a coalesced run longer than this still has its siblings
+ * claimed again (harmless there: the deletes are idempotent and the kind
+ * retries until it succeeds).
  */
 export const STALE_SECONDS = 600;
+/**
+ * How often the runner renews the lease on a job whose handler is still
+ * executing, so the stale threshold measures a silent worker and not a long
+ * job. A tenth of the threshold: a live job reads as crashed only after ten
+ * minutes in which no renewal reached the database. A job that finishes
+ * within the interval never renews.
+ *
+ * Without this the claim SQL handed any job older than STALE_SECONDS to a
+ * second runner while the first was still working: each finished run's
+ * `done` write was fenced out by the next claim, the work ran max_attempts
+ * times side by side, and the row was then failed as "worker died mid-run".
+ */
+const LEASE_RENEW_MS = (STALE_SECONDS * 1000) / 10;
+/**
+ * A renewal proves the process is alive, not that the handler is getting
+ * anywhere. A handler still going after this long is presumed wedged: the
+ * runner stops vouching for it and, once the stale threshold has passed
+ * since the last renewal, another claim takes the job, as it does for a dead
+ * worker, or fails it if this was its last attempt. The same allowance the
+ * upload worker gives one of its jobs (UPLOAD_JOB_WALL_CLOCK_MS).
+ */
+const LEASE_MAX_MS = 15 * 60_000;
+/**
+ * The kinds whose work is built to run long: a zip of documents fetched one
+ * at a time (up to 500 of them, or every file a workspace keeps, which has
+ * no limit), the erasure of a whole account, a playbook review or import
+ * (the playbook module allows its own attended work the same hour). Another
+ * kind that files dbq.lease_expired while it is healthy belongs here too.
+ */
+const LONG_LEASE_MAX_MS = 60 * 60_000;
+const LONG_RUNNING_KINDS = new Set([
+    "account.delete",
+    "export.build",
+    "playbook.import",
+    "playbook.review",
+]);
+
+/** Lease timing overrides, for tests that cannot wait ten minutes. */
+export type DbJobLeaseOptions = {
+    leaseRenewMs?: number;
+    leaseMaxMs?: number;
+};
 /** Retention: how long finished rows are kept for inspection. */
 const DONE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const FAILED_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -150,16 +197,121 @@ export async function processClaimedJob(
     handlers: DbJobHandlers,
     job: DbJob,
     failureHooks: Readonly<Record<string, DbJobFailureHook>> = {},
+    lease: DbJobLeaseOptions = {},
 ): Promise<void> {
-    // Dispatch failures need the same per-job scope as handler failures.
-    await runIsolated(() => dispatchClaimedJob(db, handlers, job, failureHooks));
+    // Started out here, before the job's own reporting scope: a renewal that
+    // fails is the queue's failure, like a failed claim, and must not be
+    // filed under whichever operation the handler names.
+    const releaseLease = holdLease(db, job, lease);
+    try {
+        // Dispatch failures need the same per-job scope as handler failures.
+        await runIsolated(() =>
+            dispatchClaimedJob(db, handlers, job, failureHooks, releaseLease),
+        );
+    } finally {
+        // For a job no handler ran for: runClaimedJob releases the others.
+        releaseLease();
+    }
+}
+
+/**
+ * Renew the lease on this claim. False only when the database says the claim
+ * no longer owns the row (re-claimed, deleted or finished). A call that fails
+ * says nothing about the claim, and throws.
+ */
+async function renewLease(db: Db, job: DbJob): Promise<boolean> {
+    const { data, error, status } = await db.rpc("renew_db_job_lease", {
+        p_id: job.id,
+        p_attempts: job.attempts,
+        p_claimed_at: job.claimed_at,
+    });
+    if (error) throw asReportableError(withResponseStatus(error, status));
+    return data !== false;
+}
+
+/**
+ * Keep the claim's lease fresh until the returned function is called.
+ * Renewals never touch `claimed_at`, so they cannot disturb the fence below.
+ * Each interval sends its own: one that gets no answer (a connection that
+ * went silent) does not hold up the next, and a late answer is harmless
+ * because every renewal names the claim and stamps the database's clock.
+ */
+function holdLease(db: Db, job: DbJob, options: DbJobLeaseOptions): () => void {
+    // A job that was not claimed from the table has no lease to renew.
+    if (!job.claimed_at) return () => {};
+    const maxMs =
+        options.leaseMaxMs ??
+        (LONG_RUNNING_KINDS.has(job.kind) ? LONG_LEASE_MAX_MS : LEASE_MAX_MS);
+    const giveUpAt = Date.now() + maxMs;
+    const tags = { component: "dbq", stage: "lease" };
+    let released = false;
+    let failureReported = false;
+    const release = () => {
+        released = true;
+        clearInterval(timer);
+    };
+    const timer = setInterval(() => {
+        if (Date.now() >= giveUpAt) {
+            release();
+            // Another claim follows once the threshold passes, and this
+            // handler may still be running then: either it is wedged, or
+            // its kind needs a longer lease than it has.
+            reportError(
+                new AppError("dbq.lease_expired", "db_jobs handler outlived its lease"),
+                {
+                    level: "warning",
+                    tags: { ...tags, job_kind: job.kind },
+                    extra: { job_id: job.id },
+                },
+            );
+            log.warn("dbq", "job outlived its lease; no longer renewing", {
+                id: job.id,
+                kind: job.kind,
+            });
+            return;
+        }
+        renewLease(db, job)
+            .then((held) => {
+                if (held || released) return;
+                release();
+                // Logged, not reported: the handler cannot be stopped from
+                // here, and its outcome write is fenced, so it cannot land on
+                // another claim.
+                log.warn("dbq", "job claim no longer owns its row; no longer renewing", {
+                    id: job.id,
+                    kind: job.kind,
+                });
+            })
+            .catch((err) => {
+                // The next interval asks again. Said once per attempt, and
+                // not at all when the answer comes after the job is over.
+                if (released || failureReported) return;
+                failureReported = true;
+                const failure = asReportableError(err);
+                // A database behind this build has no renewal function: jobs
+                // then run on the bare stale threshold, as they did before it
+                // existed. One event per process, not one per long job.
+                const schemaOutOfDate = reportSchemaOutOfDateOnce(failure, {
+                    key: "dbq.lease",
+                    tags,
+                    consequence:
+                        "a job that runs longer than the stale threshold is run again beside itself",
+                });
+                if (schemaOutOfDate) return;
+                reportError(failure, { level: "warning", tags });
+                log.warn("dbq", "lease renewal failed; will try again", failure);
+            });
+    }, options.leaseRenewMs ?? LEASE_RENEW_MS);
+    timer.unref();
+    return release;
 }
 
 async function dispatchClaimedJob(
     db: Db,
     handlers: DbJobHandlers,
     job: DbJob,
-    failureHooks: Readonly<Record<string, DbJobFailureHook>> = {},
+    failureHooks: Readonly<Record<string, DbJobFailureHook>>,
+    releaseLease: () => void,
 ): Promise<void> {
     /**
      * FENCING TOKEN. Every write below is addressed to "the job as THIS claim
@@ -212,7 +364,7 @@ async function dispatchClaimedJob(
         return;
     }
 
-    await runClaimedJob(db, handler, job, fence, retryUntilSuccess, failureHooks);
+    await runClaimedJob(db, handler, job, fence, retryUntilSuccess, failureHooks, releaseLease);
 }
 
 async function runClaimedJob(
@@ -222,10 +374,19 @@ async function runClaimedJob(
     fence: <T extends { eq(column: string, value: unknown): T }>(query: T) => T,
     retryUntilSuccess: boolean,
     failureHooks: Readonly<Record<string, DbJobFailureHook>>,
+    releaseLease: () => void,
 ): Promise<void> {
     try {
         if (!handler) throw new AppError("dbq.unknown_job_kind", `unknown job kind: ${job.kind}`);
-        const result = await handler(db, job);
+        // The lease lasts as long as the handler is executing. Given up only
+        // once the outcome is written, a renewal could reach a finished row
+        // and report a claim that was never lost.
+        let result: Awaited<ReturnType<typeof handler>>;
+        try {
+            result = await handler(db, job);
+        } finally {
+            releaseLease();
+        }
         await fence(
             db.from("db_jobs").update({
                 status: "done",
@@ -424,7 +585,7 @@ export function createDbJobPool(
     db: Db,
     handlers: DbJobHandlers,
     failureHooks: Readonly<Record<string, DbJobFailureHook>> = {},
-    opts: { capacity?: number; claimGate?: PollFailureGate } = {},
+    opts: { capacity?: number; claimGate?: PollFailureGate } & DbJobLeaseOptions = {},
 ): DbJobPool {
     const capacity = opts.capacity ?? CLAIM_BATCH;
     const claimGate = opts.claimGate ?? defaultClaimGate;
@@ -450,7 +611,7 @@ export function createDbJobPool(
             for (const job of jobs) {
                 // processClaimedJob contains its own failures; the catch is
                 // defence so one unexpected rejection cannot leak a slot.
-                const run: Promise<void> = processClaimedJob(db, handlers, job, failureHooks)
+                const run: Promise<void> = processClaimedJob(db, handlers, job, failureHooks, opts)
                     .catch((err) => {
                         console.error("[dbq] job crashed outside its handler", err);
                     })
