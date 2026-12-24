@@ -274,7 +274,7 @@ function archiveFilename(userId: string, orgId: string | null, stamp: string, pa
 }
 
 /** Write one ZIP to `target` without holding its contents in memory. */
-async function writeZip(
+export async function writeZip(
     target: string,
     entries: Array<{ path: string; source: () => Readable | string; store?: boolean }>,
 ): Promise<void> {

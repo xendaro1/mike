@@ -1,4 +1,7 @@
 // Re-authorize and build a durable export artifact. Retried requests overwrite the same path.
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { recordAudit } from "../../lib/audit";
 import {
     buildUserAccountExport,
@@ -18,18 +21,17 @@ import { attachActiveVersionPaths, downloadFilenameForVersion } from "../../lib/
 import {
     createFileReadStream,
     deleteFile,
-    downloadFile,
     headFile,
     uploadFile,
     uploadFileFromPath,
 } from "../../lib/storage";
-import { buildEverythingArchive } from "./buildEverythingArchive";
+import { buildEverythingArchive, writeZip } from "./buildEverythingArchive";
 import type { Db } from "../../lib/supabase";
 import type { ExportBuildRequest } from "./exportContracts";
 import { buildMemoryArchive } from "../../lib/memory/archive";
 import { NonRetryableJobError } from "../../lib/dbq/runner";
 import { memberDataActionAllowed } from "../../modules/orgs/orgs.service";
-import { uniqueArchiveFilename } from "../../lib/zipExport";
+import { MAX_ZIP_EXPORT_BYTES, uniqueArchiveFilename } from "../../lib/zipExport";
 import {
     JsonExportType,
     MAX_ZIP_EXPORT_DOCUMENTS,
@@ -100,7 +102,12 @@ async function buildAuditCsvExport(db: Db, job: ExportBuildRequest, userId: stri
         contentType: "text/csv; charset=utf-8",
     };
 }
-async function buildDocumentsZipExport(db: Db, job: ExportBuildRequest, userId: string, userEmail: string | null): Promise<ExportArtifact> {
+/**
+ * Build the ZIP of a document selection and upload it. Its size is checked
+ * before any file is read, and it is streamed through a scratch file, so
+ * memory stays bounded whatever the selection holds.
+ */
+async function buildDocumentsZipExport(db: Db, job: ExportBuildRequest, userId: string, userEmail: string | null): Promise<Record<string, unknown>> {
     const documentIds = job.payload.document_ids as unknown;
     if (!Array.isArray(documentIds) ||
         documentIds.length === 0 ||
@@ -150,48 +157,52 @@ async function buildDocumentsZipExport(db: Db, job: ExportBuildRequest, userId: 
     ).filter((doc): doc is ExportDocument => doc !== null);
     await attachActiveVersionPaths(db, readable);
 
-    const JSZip = (await import("jszip")).default;
-    const zip = new JSZip();
-    const usedNames = new Set<string>();
-    let added = 0;
-    for (const doc of readable) {
-        if (!doc.storage_path) continue;
-        const active = {
-            storage_path: doc.storage_path,
-            filename: doc.filename ?? "Untitled document",
-            version_number: doc.active_version_number ?? null,
-            source: doc.source ?? null,
-        };
-        const raw = await downloadFile(active.storage_path);
-        if (!raw)
-            continue;
-        // Sequential, unlike the sync route's Promise.all: this path exists
-        // for selections large enough that fetching every file at once is
-        // what would blow the memory ceiling.
-        zip.file(
-            uniqueArchiveFilename(
-                downloadFilenameForVersion(
-                    active.filename,
-                    active.version_number,
-                    active.source === "assistant_edit",
-                ),
-                usedNames,
-            ),
-            Buffer.from(raw),
-        );
-        added++;
-    }
-    if (added === 0) {
+    // What storage holds of each file, and how big it is, as the direct ZIP
+    // download checks it (documents.download.ts). A file that is gone is
+    // skipped.
+    const stored = readable.filter(
+        (doc): doc is ExportDocument & { storage_path: string } => !!doc.storage_path,
+    );
+    const present = (
+        await mapWithConcurrency(stored, 5, async (doc) => ({ doc, head: await headFile(doc.storage_path) }))
+    ).flatMap(({ doc, head }) => (head ? [{ doc, size: head.size }] : []));
+    if (present.length === 0) {
         throw new Error(`[export.build] no accessible documents for job ${job.id}`);
     }
-    return {
-        body: await zip.generateAsync({
-            type: "nodebuffer",
-            compression: "DEFLATE",
-        }),
-        filename: "documents.zip",
-        contentType: "application/zip",
-    };
+    const totalBytes = present.reduce((total, { size }) => total + size, 0);
+    if (totalBytes > MAX_ZIP_EXPORT_BYTES) {
+        // A limit doing its job, not a fault in Mike.
+        throw new NonRetryableJobError(
+            `[export.build] documents ZIP for job ${job.id} is over the ${MAX_ZIP_EXPORT_BYTES}-byte limit`,
+            { reportLevel: "warning" },
+        );
+    }
+
+    const usedNames = new Set<string>();
+    const entries = present.map(({ doc }) => ({
+        path: uniqueArchiveFilename(
+            downloadFilenameForVersion(
+                doc.filename ?? "Untitled document",
+                doc.active_version_number ?? null,
+                doc.source === "assistant_edit",
+            ),
+            usedNames,
+        ),
+        source: () => createFileReadStream(doc.storage_path),
+        store: true,
+    }));
+    const filename = "documents.zip";
+    const contentType = "application/zip";
+    const storagePath = artifactStoragePath(userId, job, filename);
+    const scratch = await mkdtemp(path.join(tmpdir(), "mike-documents-zip-"));
+    try {
+        const target = path.join(scratch, filename);
+        await writeZip(target, entries);
+        await uploadFileFromPath(storagePath, target, contentType);
+    } finally {
+        await rm(scratch, { recursive: true, force: true });
+    }
+    return { storage_path: storagePath, filename, content_type: contentType };
 }
 async function buildMemoryZipExport(
     db: Db,
@@ -206,6 +217,14 @@ async function buildMemoryZipExport(
             : "mike-memory-export.zip",
         contentType: "application/zip",
     };
+}
+/**
+ * Where an export's file goes: namespaced under the user (account erasure
+ * purges the prefix) and keyed by job id (a re-run overwrites its own
+ * artifact — idempotent).
+ */
+function artifactStoragePath(userId: string, job: ExportBuildRequest, filename: string): string {
+    return `exports/${userId}/${job.id}-${filename}`;
 }
 export async function buildExport(db: Db, job: ExportBuildRequest): Promise<Record<string, unknown>> {
     const userId = job.payload.userId as string | undefined;
@@ -253,16 +272,13 @@ export async function buildExport(db: Db, job: ExportBuildRequest): Promise<Reco
             parts,
         };
     }
+    if (type === "documents-zip") return buildDocumentsZipExport(db, job, userId, userEmail);
     const artifact = type === "audit-csv"
         ? await buildAuditCsvExport(db, job, userId, userEmail)
-        : type === "documents-zip"
-            ? await buildDocumentsZipExport(db, job, userId, userEmail)
-            : type === "memory-zip"
-                ? await buildMemoryZipExport(db, userId, userEmail, orgId)
-                : await buildJsonExport(db, userId, userEmail, type, orgId);
-    // Path is namespaced under the user (account erasure purges the prefix)
-    // and keyed by job id (a re-run overwrites its own artifact — idempotent).
-    const storagePath = `exports/${userId}/${job.id}-${artifact.filename}`;
+        : type === "memory-zip"
+            ? await buildMemoryZipExport(db, userId, userEmail, orgId)
+            : await buildJsonExport(db, userId, userEmail, type, orgId);
+    const storagePath = artifactStoragePath(userId, job, artifact.filename);
     const body = artifact.body;
     await uploadFile(storagePath, body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength) as ArrayBuffer, artifact.contentType);
     // The completion audit row replaces the one the old sync route wrote.
@@ -278,7 +294,7 @@ export async function buildExport(db: Db, job: ExportBuildRequest): Promise<Reco
             surface: "account",
         });
     }
-    else if (type !== "audit-csv" && type !== "documents-zip") {
+    else if (type !== "audit-csv") {
         await recordAudit(db, {
             userId,
             userEmail,

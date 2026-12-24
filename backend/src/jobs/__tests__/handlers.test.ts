@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { makeExportDb } from "../../application/exports/__tests__/exportDb.fixture";
 import type { Db } from "../../lib/supabase";
@@ -130,6 +131,10 @@ const uploadFile =
     vi.fn<
         (key: string, content: ArrayBuffer, contentType: string) => Promise<void>
     >(async () => {});
+const uploadFileFromPath =
+    vi.fn<
+        (key: string, filePath: string, contentType: string) => Promise<void>
+    >(async () => {});
 const deleteFile = vi.fn<(key: string) => Promise<void>>(async () => {});
 const listFiles = vi.fn<(prefix: string) => Promise<string[]>>(
     async () => [] as string[],
@@ -141,6 +146,10 @@ vi.mock("../../lib/storage", async (importOriginal) => ({
     assertStorageConfigured: vi.fn(),
     uploadFile: (key: string, content: ArrayBuffer, contentType: string) =>
         uploadFile(key, content, contentType),
+    uploadFileFromPath: (key: string, filePath: string, contentType: string) =>
+        uploadFileFromPath(key, filePath, contentType),
+    headFile: async () => ({ size: 3, etag: null, contentType: null }),
+    createFileReadStream: () => Readable.from([Buffer.from([1, 2, 3])]),
     deleteFile: (key: string) => deleteFile(key),
     listFiles: (prefix: string) => listFiles(prefix),
     downloadFile: (...a: unknown[]) => downloadFile(...a),
@@ -253,6 +262,7 @@ beforeEach(() => {
     deleteUserAccountData.mockReset().mockResolvedValue(undefined);
     buildUserAccountExport.mockReset().mockResolvedValue({ hello: "world" });
     uploadFile.mockReset().mockResolvedValue(undefined);
+    uploadFileFromPath.mockReset().mockResolvedValue(undefined);
     deleteFile.mockReset().mockResolvedValue(undefined);
     listFiles.mockReset().mockResolvedValue([]);
     downloadFile.mockReset().mockResolvedValue(new Uint8Array([1, 2, 3]));
@@ -650,7 +660,7 @@ describe("handleExportBuild", () => {
         expect(
             attachActiveVersionPaths.mock.calls.map(([, docs]) => docs.map((doc) => doc.id)),
         ).toEqual([["d1"]]);
-        const [path, , contentType] = uploadFile.mock.calls[0];
+        const [path, , contentType] = uploadFileFromPath.mock.calls[0];
         expect(path).toBe("exports/u1/job-1-documents.zip");
         expect(contentType).toBe("application/zip");
         expect(out.filename).toBe("documents.zip");
@@ -727,6 +737,6 @@ describe("handleExportBuild", () => {
                 ),
             ).rejects.toThrow(/malformed payload/);
         }
-        expect(uploadFile).not.toHaveBeenCalled();
+        expect(uploadFileFromPath).not.toHaveBeenCalled();
     });
 });

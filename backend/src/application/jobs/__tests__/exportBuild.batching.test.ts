@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { expect, it, vi } from "vitest";
 import JSZip from "jszip";
 import { setStorageAdapter } from "../../../lib/storage";
@@ -19,14 +20,19 @@ it("exports a 120-document selection with batched lookups instead of two reads p
     document_versions: ids.map((id) => ({ id: `v-${id}`, document_id: id, storage_path: `${id}.docx`, filename: `${id}.docx`, version_number: 1, deleted_at: null })),
     db_jobs: [{ id: "export-1", payload: {} }],
   });
-  const upload = vi.fn(async () => {});
-  setStorageAdapter({ enabled: true, configurationHint: "test", downloadFile: async () => new Uint8Array([1]).buffer, uploadFile: upload } as never);
+  let archive: Buffer | undefined;
+  setStorageAdapter({
+    enabled: true, configurationHint: "test",
+    headFile: async () => ({ size: 1, etag: null, contentType: null }),
+    openReadStream: async () => (async function* () { yield new Uint8Array([1]); })(),
+    uploadFileFromPath: async (_key: string, filePath: string) => { archive = await readFile(filePath); },
+  } as never);
   const job = {
     id: "export-1", kind: "export.build", payload: { userId: "u1", type: "documents-zip", document_ids: ids },
     status: "running", attempts: 1, max_attempts: 3,
   } as unknown as DbJob;
   await handleExportBuild(fake.db, job);
-  const zip = await JSZip.loadAsync((upload.mock.calls[0] as unknown[])[1] as ArrayBuffer);
+  const zip = await JSZip.loadAsync(archive!);
   expect(Object.keys(zip.files)).toHaveLength(120);
   // Bounded by batches, not by documents (the old loop issued 1 + 2 per
   // document): every id list fits the gateway, and the round trips are a
