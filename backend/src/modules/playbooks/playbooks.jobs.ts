@@ -98,7 +98,7 @@ async function loadRow(
  * lease lapsed because renewals did not reach the database, or the runner
  * or database predates lease renewal — so it defers rather than run the
  * model a second time beside it. Work older than PLAYBOOK_MAX_ATTENDED_MS is
- * not deferred to: by then the runner has stopped renewing as well.
+ * not deferred to: by then the runner has normally stopped renewing as well.
  */
 async function claimRow(
   db: Db,

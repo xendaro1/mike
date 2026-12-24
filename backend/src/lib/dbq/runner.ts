@@ -101,16 +101,16 @@ const LEASE_RENEW_MS = (STALE_SECONDS * 1000) / 10;
  * anywhere. A handler still going after this long is presumed wedged: the
  * runner stops vouching for it and, once the stale threshold has passed
  * since the last renewal, another claim takes the job, as it does for a dead
- * worker. The same allowance the upload worker gives one of its jobs
- * (UPLOAD_JOB_WALL_CLOCK_MS).
+ * worker, or fails it if this was its last attempt. The same allowance the
+ * upload worker gives one of its jobs (UPLOAD_JOB_WALL_CLOCK_MS).
  */
 const LEASE_MAX_MS = 15 * 60_000;
 /**
- * The kinds whose work is built to run long: a zip of up to 500 documents
- * fetched one at a time, the erasure of a whole account, a playbook review
- * or import (the playbook module allows its own attended work the same
- * hour). Another kind that files dbq.lease_expired while it is healthy
- * belongs here too.
+ * The kinds whose work is built to run long: a zip of documents fetched one
+ * at a time (up to 500 of them, or every file a workspace keeps, which has
+ * no limit), the erasure of a whole account, a playbook review or import
+ * (the playbook module allows its own attended work the same hour). Another
+ * kind that files dbq.lease_expired while it is healthy belongs here too.
  */
 const LONG_LEASE_MAX_MS = 60 * 60_000;
 const LONG_RUNNING_KINDS = new Set([

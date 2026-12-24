@@ -194,9 +194,10 @@ however many users hit it.
 - Background jobs: every failed attempt of a `db_jobs` job (warning while
   retries remain, error when exhausted), failure-hook crashes, unknown job
   kinds, claim/tick/retention failures, lease-renewal failures (one warning
-  per attempt of a job, however many of its renewals fail) and a handler
-  that outlives its lease (a warning: wedged, or its kind needs the long
-  lease), BullMQ conversion/extraction/delivery
+  per attempt of a job, however many of its renewals fail; a database without
+  the renewal function is one `schema_out_of_date` error per process instead)
+  and a handler that outlives its lease (a warning: wedged, or its kind needs
+  the long lease), BullMQ conversion/extraction/delivery
   failures, upload-session processing and conversion failures, worker
   heartbeat and loop failures, and the maintenance sweeps.
 - Playbook reviews and imports (`component=playbooks`, split by `stage`:

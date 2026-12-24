@@ -313,11 +313,13 @@ The runner renews for 15 minutes, or for an hour for the kinds built to run long
 playbook reviews and imports). Past that the handler is presumed wedged: the
 runner reports `dbq.lease_expired` and stops renewing, and another claim takes
 the job ten minutes after the last renewal, as it does for a dead worker. That is
-about 24 minutes after the claim, or 69 for the long kinds. The lease is therefore
-both how long a hung handler keeps its job and how long a healthy one may take:
-nothing stops a slow `extraction.extract` or `memory.consolidate` at 24 minutes,
-and one that is still working then is run again beside itself. Give a kind the
-long lease only if its work can legitimately take that long.
+about 24 minutes after the claim, or 69 for the long kinds. If that was the job's
+last attempt, the row is marked failed instead ("worker died mid-run"), even if the
+handler is still busy. The lease is therefore both how long a hung handler keeps
+its job and how long a healthy one may take: nothing stops a slow
+`extraction.extract` or `memory.consolidate` at 24 minutes, and one that is still
+working then is run again beside itself. Give a kind the long lease only if its
+work can legitimately take that long.
 
 Two consequences to keep in mind: a job whose worker dies is claimed again ten
 minutes after its last renewal, not after its claim; and handlers stay
