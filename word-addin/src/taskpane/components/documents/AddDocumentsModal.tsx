@@ -53,34 +53,44 @@ function mergeById<T extends { id: string }>(current: T[], incoming: T[]): T[] {
   return [...merged.values()];
 }
 
+/**
+ * Loads the next page when it scrolls into view, once per page: a page that
+ * failed leaves `itemCount` as it was, and waits for a click. The row is still
+ * in view then, so it would otherwise ask again without end.
+ */
 function DirectoryLoadMoreRow({
   hasMore,
   loading,
+  itemCount,
   onLoadMore,
 }: {
   hasMore: boolean;
   loading: boolean;
+  /** Rows of this level loaded so far. */
+  itemCount: number;
   onLoadMore: () => void;
 }): React.ReactElement | null {
   const rowRef = useRef<HTMLDivElement>(null);
+  const autoLoadedAtRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!hasMore || loading || typeof IntersectionObserver === "undefined") {
       return;
     }
     const row = rowRef.current;
-    if (!row) return;
+    if (!row || autoLoadedAtRef.current === itemCount) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (!entries.some((entry) => entry.isIntersecting)) return;
         observer.disconnect();
+        autoLoadedAtRef.current = itemCount;
         onLoadMore();
       },
       { rootMargin: "0px 0px 80px 0px" },
     );
     observer.observe(row);
     return () => observer.disconnect();
-  }, [hasMore, loading, onLoadMore]);
+  }, [hasMore, itemCount, loading, onLoadMore]);
 
   if (!hasMore) return null;
   return (
@@ -487,6 +497,7 @@ export function AddDocumentsModal({
     if (!loadMore && loadedLibraryFolderIds.has(folderId)) return;
     if (loadingLibraryFolderIds.has(folderId)) return;
     setLoadingLibraryFolderIds((current) => new Set(current).add(folderId));
+    setError(null);
     if (loadMore) {
       setLoadingMoreLibraryLevels((current) => new Set(current).add(folderId));
     }
@@ -507,6 +518,13 @@ export function AddDocumentsModal({
           [folderId]: !!level.documentsHasMore,
         }));
       }
+    } catch (reason) {
+      setError(
+        reportFault(reason, {
+          fallback: "Failed to load folder documents.",
+          operation: "documents.directory",
+        }).message,
+      );
     } finally {
       setLoadingLibraryFolderIds((current) => {
         const next = new Set(current);
@@ -536,16 +554,7 @@ export function AddDocumentsModal({
     ) {
       return;
     }
-    try {
-      await loadLibraryFolderLevel(activeTab, folderId);
-    } catch (reason) {
-      setError(
-        reportFault(reason, {
-          fallback: "Failed to load folder documents.",
-          operation: "documents.directory",
-        }).message,
-      );
-    }
+    await loadLibraryFolderLevel(activeTab, folderId);
   };
 
   const loadMoreLibraryRoot = async (): Promise<void> => {
@@ -677,6 +686,7 @@ export function AddDocumentsModal({
                 <DirectoryLoadMoreRow
                   hasMore={!!libraryHasMoreByLevel[folder.id]}
                   loading={loadingMoreLibraryLevels.has(folder.id)}
+                  itemCount={directItems.length}
                   onLoadMore={() => {
                     if (activeTab !== "projects") {
                       void loadLibraryFolderLevel(activeTab, folder.id, true);
@@ -770,6 +780,7 @@ export function AddDocumentsModal({
                 <DirectoryLoadMoreRow
                   hasMore={!!projectHasMoreByLevel[levelKey]}
                   loading={folderLoading}
+                  itemCount={directItems.length}
                   onLoadMore={() =>
                     void loadProjectLevel(projectId, folder.id, true)
                   }
@@ -989,6 +1000,7 @@ export function AddDocumentsModal({
                               <DirectoryLoadMoreRow
                                 hasMore={!!projectHasMoreByLevel[rootKey]}
                                 loading={projectLoading}
+                                itemCount={rootItems.length}
                                 onLoadMore={() =>
                                   void loadProjectLevel(project.id, null, true)
                                 }
@@ -1010,6 +1022,7 @@ export function AddDocumentsModal({
                   <DirectoryLoadMoreRow
                     hasMore={projectsHasMore}
                     loading={loadingMoreProjects}
+                    itemCount={projects.length}
                     onLoadMore={() => void loadMoreProjects()}
                   />
                 )}
@@ -1039,6 +1052,9 @@ export function AddDocumentsModal({
                   <DirectoryLoadMoreRow
                     hasMore={!!libraryHasMoreByLevel[ROOT_LEVEL_KEY]}
                     loading={loadingMoreLibraryLevels.has(ROOT_LEVEL_KEY)}
+                    itemCount={
+                      (libraryIndex.directDocuments.get(null) ?? []).length
+                    }
                     onLoadMore={() => void loadMoreLibraryRoot()}
                   />
                 </>

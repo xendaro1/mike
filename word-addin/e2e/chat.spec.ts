@@ -1390,6 +1390,63 @@ test("reports a Templates-tab load failure", async ({ addin, page }) => {
   );
 });
 
+test("reports a folder page that failed to load, and retries it on request", async ({
+  addin,
+  page,
+}) => {
+  const document = (id: number) => ({
+    id: `doc-${id}`,
+    filename: `Exhibit ${id}.pdf`,
+    file_type: "pdf",
+    size_bytes: 1024,
+    created_at: "2026-08-08T00:00:00Z",
+    library_folder_id: "folder-1",
+  });
+  let failing = true;
+  let nextPageRequests = 0;
+  await page.route("**/library/files?*", async (route, request) => {
+    const params = new URL(request.url()).searchParams;
+    if (!params.get("parent_folder_id")) {
+      return route.fulfill({
+        json: {
+          documents: [],
+          folders: [{ id: "folder-1", name: "Exhibits", parent_folder_id: null }],
+        },
+      });
+    }
+    if (params.get("offset") === "0") {
+      return route.fulfill({
+        json: { documents: [document(1)], folders: [], documentsHasMore: true },
+      });
+    }
+    nextPageRequests += 1;
+    if (failing) return route.abort("failed");
+    return route.fulfill({
+      json: { documents: [document(2)], folders: [], documentsHasMore: false },
+    });
+  });
+  await addin.gotoTaskpane();
+
+  await page.getByRole("button", { name: "Add documents" }).click();
+  await page.getByRole("menuitem", { name: "Web files" }).click();
+  const modal = page.getByRole("dialog", { name: "Add Documents" });
+  // The next page is asked for as soon as its row is on screen.
+  await modal.getByText("Exhibits", { exact: true }).click();
+  await expect(modal.getByRole("alert")).toBeVisible();
+  await expect(page.getByText("complete that action")).toHaveCount(0);
+  const loadMore = modal.getByRole("button", { name: "Load more" });
+  await expect(loadMore).toBeEnabled();
+  // A failed page waits for a click instead of asking again in a loop.
+  await page.waitForTimeout(500);
+  expect(nextPageRequests).toBe(1);
+
+  failing = false;
+  await loadMore.click();
+  await expect(modal.getByText("Exhibit 2.pdf")).toBeVisible();
+  await expect(modal.getByRole("alert")).toHaveCount(0);
+  expect(nextPageRequests).toBe(2);
+});
+
 test("uploads desktop files directly from the document source menu", async ({
   addin,
   page,
