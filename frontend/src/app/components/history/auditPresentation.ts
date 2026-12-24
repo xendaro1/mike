@@ -53,6 +53,7 @@ export const ACTION_LABELS: Record<string, string> = {
   "org.member_deletes.blocked": "Member data deletion turned off",
   "org.preferences.updated": "Workspace preferences updated",
   "org.created": "Organization created",
+  "org.renamed": "Organization renamed",
   "org.deleted": "Organization deleted",
   "org.restored": "Organization restored",
   "org.purged": "Organization permanently deleted",
@@ -75,6 +76,7 @@ export const ACTION_LABELS: Record<string, string> = {
   "org.member.left": "Member left",
   "org.data.deleted": "Organization data deleted",
   "chat.message": "Chat message sent",
+  "project.created": "Project created",
   "document.uploaded": "Document uploaded",
   "document.generated": "Document generated",
   "document.edited": "Document edited",
@@ -91,6 +93,11 @@ export const ACTION_LABELS: Record<string, string> = {
   "export.account": "Account data exported",
   "export.tabular": "Review exported",
   "export.memory": "Memory exported",
+  "export.projects": "Projects exported",
+  "export.library": "Library exported",
+  "export.playbooks": "Playbooks exported",
+  "export.skills": "Skills exported",
+  "export.everything": "Everything exported",
 };
 
 export const SURFACE_LABELS: Record<string, string> = {
@@ -132,6 +139,11 @@ export function auditAction(event: AuditEvent): string {
     "export.account": "Account export",
     "export.tabular": "Review export",
     "export.memory": "Memory export",
+    "export.projects": "Projects export",
+    "export.library": "Library export",
+    "export.playbooks": "Playbooks export",
+    "export.skills": "Skills export",
+    "export.everything": "Export of everything",
   };
   return operations[event.action] ?? label;
 }
@@ -172,6 +184,7 @@ export function auditSubject(event: AuditEvent) {
   else if (action.startsWith("org.departure.item."))
     type = auditLabel(detailText(event, "kind") ?? "item");
   else if (action.startsWith("org.")) type = "Organization";
+  else if (action.startsWith("project.")) type = "Project";
   else if (action.startsWith("document.")) type = "Document";
   else if (action.startsWith("chat.")) type = "Chat";
   else if (action.startsWith("skill.")) type = "Skill";
@@ -182,6 +195,11 @@ export function auditSubject(event: AuditEvent) {
   else if (action === "export.chats") type = "Chats";
   else if (action === "export.account") type = "Account";
   else if (action === "export.memory") type = "Memory";
+  else if (action === "export.projects") type = "Projects";
+  else if (action === "export.library") type = "Library";
+  else if (action === "export.playbooks") type = "Playbooks";
+  else if (action === "export.skills") type = "Skills";
+  else if (action === "export.everything") type = "Everything";
 
   const title = event.title?.trim();
   // Some older member events stored a UUID in title. Keep identifiers in
@@ -264,6 +282,7 @@ export function auditDetailFields(event: AuditEvent): AuditDetailField[] {
   }
   if (event.action === "org.router_models.updated")
     add("Models available", detail.model_count);
+  if (event.action === "org.renamed") add("Previous name", detail.previous_name);
   if (
     event.action.startsWith("org.api_key.") ||
     event.action === "org.private_content.permission_changed"

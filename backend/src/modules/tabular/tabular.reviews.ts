@@ -25,7 +25,7 @@ import {
     DOCUMENT_WORKSPACE_MISMATCH_DETAIL,
     findDocumentsOutsideWorkspace,
 } from "../../lib/documentWorkspace";
-import { can, type ProjectRole } from "../../lib/permissions";
+import { can, canDeleteTabularReview, type ProjectRole } from "../../lib/permissions";
 import { loadCreatorProfiles, loadProfileUsersByEmail } from "../../lib/userLookup";
 import { type WorkspaceFilter } from "../../lib/workspace";
 import {
@@ -891,6 +891,12 @@ export async function getTabularReviewDetail(
         return internalFailure(error);
     }
     const docIds = allDocIds.filter((id) => readableDocumentIds.has(id));
+    // Only how many: the reader learns that the review holds documents they
+    // cannot open, never which. Counted from row sources, which a deleted
+    // document leaves, rather than document_ids, which keeps it.
+    const hiddenDocumentCount = new Set(
+        allRowDocIds.filter((id) => !readableDocumentIds.has(id)),
+    ).size;
     const docs: {
         id: string;
         current_version_id?: string | null;
@@ -917,6 +923,7 @@ export async function getTabularReviewDetail(
                 is_owner: access.isCreator,
                 access_role: access.projectRole,
                 is_running: isReviewGenerationRunning(review),
+                hidden_document_count: hiddenDocumentCount,
             },
             ...snapshot,
             cells: snapshot.cells
@@ -1451,7 +1458,7 @@ export async function deleteTabularReview(
     if (reviewError || !review) return failure("not_found", "Review not found");
     const access = await ensureReviewAccess(review, userId, userEmail, db);
     if (!access.ok) return failure("not_found", "Review not found");
-    if (!can(access.projectRole, "container.delete"))
+    if (!canDeleteTabularReview(access.projectRole))
         return failure(
             "forbidden",
             "You do not have permission to delete this review",
