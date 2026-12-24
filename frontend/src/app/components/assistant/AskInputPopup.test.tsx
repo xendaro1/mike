@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { Document } from "../shared/types";
 import { AskInputPopup } from "./AskInputPopup";
@@ -6,19 +7,22 @@ import { AskInputPopup } from "./AskInputPopup";
 vi.mock("../modals/AddDocumentsModal", () => ({
     AddDocumentsModal: ({
         open,
+        onClose,
         onSelect,
     }: {
         open: boolean;
+        onClose: () => void;
         onSelect: (documents: Document[]) => void;
     }) =>
         open ? (
             <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
                     onSelect([
                         { id: "doc-1", filename: "Lease.pdf", file_type: "pdf" },
-                    ] as Document[])
-                }
+                    ] as Document[]);
+                    onClose();
+                }}
             >
                 Pick Lease.pdf
             </button>
@@ -238,7 +242,8 @@ describe("AskInputPopup", () => {
         },
     };
 
-    it("names the button that removes an attached document", () => {
+    it("names the button that removes an attached document", async () => {
+        const user = userEvent.setup();
         render(
             <AskInputPopup
                 assistantMessageId="assistant-1"
@@ -259,9 +264,14 @@ describe("AskInputPopup", () => {
         fireEvent.click(screen.getByRole("button", { name: /Signed lease/ }));
         fireEvent.click(screen.getByRole("button", { name: "Pick Lease.pdf" }));
 
-        fireEvent.click(screen.getByRole("button", { name: "Remove Lease.pdf" }));
+        // Pressed from the keyboard, it is not the row around it that answers.
+        screen.getByRole("button", { name: "Remove Lease.pdf" }).focus();
+        await user.keyboard("{Enter}");
 
         expect(screen.queryByText("Lease.pdf")).toBeNull();
+        expect(
+            screen.queryByRole("button", { name: "Pick Lease.pdf" }),
+        ).toBeNull();
     });
 
     it("shows the exact connector action and submits an approval decision", async () => {

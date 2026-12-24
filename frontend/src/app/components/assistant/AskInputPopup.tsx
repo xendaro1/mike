@@ -955,7 +955,9 @@ function DocumentInput({
                         aria-disabled={disabled}
                         onClick={() => !disabled && onOpenSelector(idx)}
                         onKeyDown={(e) => {
+                            // Not a key pressed on a button inside the row.
                             if (
+                                e.target === e.currentTarget &&
                                 !disabled &&
                                 (e.key === "Enter" || e.key === " ")
                             ) {
