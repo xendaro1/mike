@@ -3,6 +3,7 @@
 import { useEffect, useState, type ReactElement } from "react";
 import { useChatHistoryContext } from "@/app/contexts/ChatHistoryContext";
 import { buildChatHistoryItems } from "@/app/components/shared/ChatPanelHeader";
+import { useChatHistorySearch } from "@/app/hooks/useChatHistorySearch";
 import { ChatHistoryDropdownUI } from "@mike/ui";
 
 /**
@@ -29,6 +30,8 @@ export function AssistantChatHistoryMenu({
         useChatHistoryContext();
     const [query, setQuery] = useState("");
     const [now, setNow] = useState(Date.now);
+    const searching = query.trim() !== "";
+    const search = useChatHistorySearch(open);
 
     useEffect(() => {
         if (!open) return;
@@ -53,7 +56,7 @@ export function AssistantChatHistoryMenu({
             loading={chats === null}
             emptyLabel={chats?.length ? "No matches." : "No chats yet."}
             items={buildChatHistoryItems({
-                chats: chats ?? [],
+                chats: searching ? search.chats : (chats ?? []),
                 currentChatId,
                 hiddenChatId,
                 query,
@@ -62,10 +65,19 @@ export function AssistantChatHistoryMenu({
             onSelect={(chatId) => {
                 if (chatId !== currentChatId) onLoad(chatId);
             }}
-            onReachEnd={
-                hasMoreChats ? () => void loadMoreChats() : undefined
-            }
-            loadingMore={loadingMoreChats}
+            {...(searching
+                ? {
+                      onReachEnd: search.hasMore ? search.loadMore : undefined,
+                      loadingMore: search.loadingMore,
+                      error: search.error,
+                      onRetry: search.loadMore,
+                  }
+                : {
+                      onReachEnd: hasMoreChats
+                          ? () => void loadMoreChats()
+                          : undefined,
+                      loadingMore: loadingMoreChats,
+                  })}
         />
     );
 }

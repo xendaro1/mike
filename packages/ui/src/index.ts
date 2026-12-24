@@ -28,6 +28,7 @@ export * from "./dropdown";
 export * from "./ModelToggleUI";
 export * from "./SkillSlashCommandUI";
 export * from "./ChatHistoryDropdownUI";
+export * from "./useLoadWhileSearching";
 export * from "./WorkspaceMenuUI";
 export * from "./useWorkspaceSelection";
 

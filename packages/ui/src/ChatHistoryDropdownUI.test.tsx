@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
     ChatHistoryDropdownUI,
     type ChatHistoryDropdownUIProps,
@@ -107,5 +107,71 @@ describe("ChatHistoryDropdownUI", () => {
         fireEvent.scroll(screen.getByTestId("history-list"));
         expect(onReachEnd).toHaveBeenCalledOnce();
         expect(screen.getByText("Loading more chats…")).toBeVisible();
+    });
+
+    describe("searching while older chats are still unloaded", () => {
+        // jsdom lays nothing out, so by default every list "fits" its box.
+        function layOutList(heights: { scroll: number; client: number }) {
+            vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(
+                heights.scroll,
+            );
+            vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(
+                heights.client,
+            );
+        }
+        afterEach(() => vi.restoreAllMocks());
+
+        it("asks for the next page when the matches do not fill the list", () => {
+            layOutList({ scroll: 60, client: 60 });
+            const onReachEnd = vi.fn();
+            renderMenu({ query: "lease", onReachEnd });
+
+            expect(onReachEnd).toHaveBeenCalledOnce();
+        });
+
+        it("leaves the next page to scrolling once the matches fill the list", () => {
+            layOutList({ scroll: 600, client: 192 });
+            const onReachEnd = vi.fn();
+            renderMenu({ query: "lease", onReachEnd });
+
+            expect(onReachEnd).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ["the menu is closed", { open: false }],
+            ["nothing is searched for", { query: " " }],
+            ["the first page is loading", { loading: true }],
+            ["the next page is loading", { loadingMore: true }],
+            ["the last page failed", { error: "History unavailable" }],
+        ])("does not ask while %s", (_when, props) => {
+            const onReachEnd = vi.fn();
+            renderMenu({ query: "lease", onReachEnd, ...props });
+
+            expect(onReachEnd).not.toHaveBeenCalled();
+        });
+
+        it("says it is still searching until there is nothing more to load", () => {
+            const props = {
+                open: true,
+                onOpenChange: vi.fn(),
+                trigger: <button type="button">History</button>,
+                items: [],
+                onSelect: vi.fn(),
+                query: "lease",
+                onQueryChange: vi.fn(),
+                emptyLabel: "No matches.",
+            };
+            const { rerender } = render(
+                <ChatHistoryDropdownUI {...props} onReachEnd={vi.fn()} />,
+            );
+            expect(screen.getByRole("status")).toHaveTextContent(
+                "Searching older chats…",
+            );
+            expect(screen.queryByText("No matches.")).toBeNull();
+
+            rerender(<ChatHistoryDropdownUI {...props} />);
+            expect(screen.getByText("No matches.")).toBeVisible();
+            expect(screen.queryByText("Searching older chats…")).toBeNull();
+        });
     });
 });

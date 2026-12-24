@@ -1,8 +1,10 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useRef } from "react";
 import { Loader2 } from "lucide-react";
+import { isAtListEnd, useLoadWhileSearching } from "@mike/ui";
 import { Spinner } from "../../../shared/ui/spinner";
 import type { WordChatStorageMode } from "../../lib/wordChatSettings";
 import {
+  HISTORY_SEARCH_PAGE_SIZE,
   usePaginatedChats,
   type PaginatedChatsState,
 } from "../../hooks/usePaginatedChats";
@@ -124,6 +126,18 @@ function ChatHistoryListView({
     onSelect,
   );
 
+  const listRef = useRef<HTMLDivElement>(null);
+  // The rows below are only the matches among the loaded pages.
+  const searchingFurther = search.trim() !== "" && hasMore;
+  const loadNextPage = (): void =>
+    loadMore(search.trim() ? HISTORY_SEARCH_PAGE_SIZE : undefined);
+  useLoadWhileSearching(
+    listRef,
+    searchingFurther && !loading && !loadingMore && !error
+      ? loadNextPage
+      : undefined,
+  );
+
   const filteredChats = useMemo(() => {
     const query = search.trim().toLowerCase();
     if (!query) return chats;
@@ -134,16 +148,11 @@ function ChatHistoryListView({
 
   return (
     <div
+      ref={listRef}
       data-testid={`chat-history-list-${pageSize}`}
       className={cn("min-h-0 overflow-y-auto", className)}
       onScroll={(event) => {
-        const element = event.currentTarget;
-        if (
-          element.scrollHeight - element.scrollTop - element.clientHeight <=
-          24
-        ) {
-          loadMore();
-        }
+        if (isAtListEnd(event.currentTarget)) loadNextPage();
       }}
     >
       {openError && (
@@ -175,6 +184,10 @@ function ChatHistoryListView({
         >
           {storageNotice}
         </p>
+      ) : filteredChats.length === 0 && searchingFurther ? (
+        <div className="flex justify-center py-8">
+          <Spinner label="Searching older chats…" />
+        </div>
       ) : filteredChats.length === 0 ? (
         <p className="py-8 text-center text-sm text-gray-400">
           {historyEmptyLabel(search, workspaceId, organizations)}

@@ -58,11 +58,6 @@ test("header dropdown loads 10 chats and fetches 10 more at the bottom", async (
   await expect(list.getByRole("menuitem", { name: /Chat 1.*10m/ })).toBeVisible();
   expect(requests).toEqual([{ limit: 11, offset: 0 }]);
 
-  await search.fill("Chat 3");
-  await expect(list.getByRole("menuitem", { name: /Chat 3/ })).toBeVisible();
-  await expect(list.getByRole("menuitem")).toHaveCount(1);
-  await search.clear();
-
   await list.evaluate((element) => {
     element.scrollTop = element.scrollHeight;
     element.dispatchEvent(new Event("scroll"));
@@ -70,6 +65,22 @@ test("header dropdown loads 10 chats and fetches 10 more at the bottom", async (
 
   await expect.poll(() => requests).toContainEqual({ limit: 11, offset: 10 });
   await expect(list.getByRole("menuitem")).toHaveCount(20);
+  expect(requests).toHaveLength(2);
+
+  // A search the loaded chats can fill the menu with reads nothing more.
+  await search.fill("Chat 1");
+  await expect(list.getByRole("menuitem")).toHaveCount(11);
+  expect(requests).toHaveLength(2);
+
+  // One they cannot goes on to the chats that were never scrolled to.
+  await search.fill("Chat 34");
+  await expect(list.getByRole("menuitem", { name: /Chat 34/ })).toBeVisible();
+  await expect(list.getByRole("menuitem")).toHaveCount(1);
+  expect(requests.slice(2)).toEqual([{ limit: 100, offset: 20 }]);
+
+  await search.fill("Chat 99");
+  await expect(list.getByText("No matches found")).toBeVisible();
+  expect(requests).toHaveLength(3);
 });
 
 test("Chat History page searches and loads 20 more chats at the bottom", async ({
@@ -131,6 +142,32 @@ test("Chat History page searches and loads 20 more chats at the bottom", async (
       name: "New chat",
     }),
   ).toHaveCount(0);
+});
+
+test("Chat History page finds a chat without scrolling to it first", async ({
+  addin,
+  page,
+}) => {
+  const requests: { limit: number; offset: number }[] = [];
+  await mockPaginatedHistory(page, 145, requests);
+  await addin.gotoTaskpane({ token: TOKEN });
+  await addin.expectAuthedShell();
+  await page.getByRole("button", { name: "Open menu" }).click();
+  await page.getByRole("menuitem", { name: "Chat History" }).click();
+  const list = page.getByTestId("chat-history-list-20");
+  await expect(list.getByRole("button")).toHaveCount(20);
+
+  const search = page.getByPlaceholder("Search chat history...");
+  await search.fill("Chat 137");
+  await expect(list.getByRole("button", { name: /Chat 137/ })).toBeVisible();
+  await expect(list.getByRole("button")).toHaveCount(1);
+  expect(requests.slice(2)).toEqual([
+    { limit: 100, offset: 20 },
+    { limit: 100, offset: 119 },
+  ]);
+
+  await search.fill("Chat 999");
+  await expect(list.getByText("No matches found")).toBeVisible();
 });
 
 test("history reports a failed request and retries it", async ({
