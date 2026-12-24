@@ -24,7 +24,8 @@ import {
 } from "./DirectoryIcons";
 import { reportFault } from "../../lib/notify";
 
-import { buildDirectoryIndex } from "../../lib/directoryIndex";
+import { buildDirectoryIndex, mergeById } from "../../lib/directoryIndex";
+import { useDirectorySearch } from "../../hooks/useDirectorySearch";
 import { useAddinWorkspace } from "../../lib/addinWorkspace";
 
 type DirectoryTab = "files" | "templates" | "projects";
@@ -46,12 +47,6 @@ const DIRECTORY_GRID_CLASS =
   "grid grid-cols-[14px_14px_minmax(0,1fr)] items-center gap-1.5";
 const DIRECTORY_PAGE_SIZE = 40;
 const ROOT_LEVEL_KEY = "root";
-
-function mergeById<T extends { id: string }>(current: T[], incoming: T[]): T[] {
-  const merged = new Map(current.map((item) => [item.id, item]));
-  incoming.forEach((item) => merged.set(item.id, item));
-  return [...merged.values()];
-}
 
 /**
  * Loads the next page when it scrolls into view, once per page: a page that
@@ -255,20 +250,23 @@ export function AddDocumentsModal({
     () => new Set(selectedDocuments.map((document) => document.id)),
     [selectedDocuments],
   );
-  const query = search.trim().toLowerCase();
-  const filteredDocuments = query
-    ? documents.filter((document) =>
-        document.filename.toLowerCase().includes(query),
-      )
-    : documents;
-  const filteredProjects = query
-    ? projects.filter((project) =>
-        [project.name, project.cm_number ?? ""]
-          .join(" ")
-          .toLowerCase()
-          .includes(query),
-      )
+  const query = search.trim();
+  const directorySearch = useDirectorySearch({
+    open,
+    tab: activeTab,
+    query,
+    workspace: workspaceId,
+  });
+  const { searchAgain } = directorySearch;
+  // Projects opened from the results, apart from those opened in the list:
+  // a result shows its matching files until the whole project is opened.
+  const [openedResults, setOpenedResults] = useState<Set<string>>(new Set());
+  useEffect(() => setOpenedResults(new Set()), [query]);
+  const visibleProjects: (Project & { documents?: Document[] })[] = query
+    ? directorySearch.projects
     : projects;
+  const visibleExpandedProjects = query ? openedResults : expandedProjects;
+  const shownError = error ?? directorySearch.error;
 
   const toggleDocument = (document: Document): void => {
     setSelectedDocuments((current) => {
@@ -347,8 +345,9 @@ export function AddDocumentsModal({
   ): string => `${projectId}:${parentFolderId ?? ROOT_LEVEL_KEY}`;
 
   const toggleProject = async (projectId: string): Promise<void> => {
-    if (expandedProjects.has(projectId)) {
-      setExpandedProjects((current) => {
+    const setExpanded = query ? setOpenedResults : setExpandedProjects;
+    if (visibleExpandedProjects.has(projectId)) {
+      setExpanded((current) => {
         const next = new Set(current);
         next.delete(projectId);
         return next;
@@ -356,7 +355,7 @@ export function AddDocumentsModal({
       return;
     }
 
-    setExpandedProjects((current) => new Set(current).add(projectId));
+    setExpanded((current) => new Set(current).add(projectId));
     await loadProjectLevel(projectId, null);
   };
 
@@ -436,6 +435,8 @@ export function AddDocumentsModal({
       );
       if (uploaded.length > 0) {
         uploaded.forEach(addUploadedDocument);
+        // Results on screen predate the upload.
+        searchAgain();
       }
       if (outcomes.some((outcome) => outcome.status === "error")) {
         setError(failedUploadMessage(outcomes));
@@ -839,18 +840,19 @@ export function AddDocumentsModal({
         onChange={(event) => void handleUpload(event)}
       />
 
-      {(warning || error) && (
+      {(warning || shownError) && (
         <div
           role="alert"
           className="mb-2 flex items-center gap-2 rounded-lg border border-red-100 bg-red-50 px-3 py-2 text-xs text-gray-900"
         >
           <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red-600" />
-          <span className="min-w-0 flex-1">{warning ?? error}</span>
+          <span className="min-w-0 flex-1">{warning ?? shownError}</span>
           <button
             type="button"
             onClick={() => {
               setWarning(null);
               setError(null);
+              directorySearch.dismissError();
             }}
             className="shrink-0 rounded p-0.5 text-gray-600 hover:bg-gray-100"
             aria-label="Dismiss warning"
@@ -897,19 +899,30 @@ export function AddDocumentsModal({
 
       <div className="flex min-h-0 flex-1 flex-col">
         <div data-modal-scroll="vertical" className="min-h-0 flex-1 overflow-y-auto pb-3">
-          {loading ? (
+          {(query ? directorySearch.loading : loading) ? (
             <div className="flex h-full items-center justify-center">
-              <Spinner label="Loading documents…" />
+              <Spinner label={query ? "Searching…" : "Loading documents…"} />
+            </div>
+          ) : query && !directorySearch.loaded ? (
+            <div className="flex justify-center py-8">
+              <button
+                type="button"
+                onClick={searchAgain}
+                className="rounded-full px-3 py-1.5 text-[11px] text-gray-500 hover:text-gray-900"
+              >
+                Search again
+              </button>
             </div>
           ) : activeTab === "projects" ? (
-            filteredProjects.length === 0 ? (
+            visibleProjects.length === 0 ? (
               <p className="py-8 text-center text-sm text-gray-400">
                 {query ? "No matches found" : "No projects yet"}
               </p>
             ) : (
               <div className="space-y-px">
-                {filteredProjects.map((project) => {
-                  const expanded = expandedProjects.has(project.id);
+                {visibleProjects.map((project) => {
+                  const expanded = visibleExpandedProjects.has(project.id);
+                  const matches = query ? (project.documents ?? []) : [];
                   const items = projectDocuments[project.id] ?? [];
                   const index = projectIndexes.get(project.id);
                   const rootItems = index?.directDocuments.get(null) ?? [];
@@ -966,7 +979,7 @@ export function AddDocumentsModal({
                           ) : null}
                         </span>
                         <ProjectSvgIcon
-                          open={expanded}
+                          open={expanded || matches.length > 0}
                           className="h-3.5 w-3.5 shrink-0"
                         />
                         <span className="min-w-0 truncate font-medium">
@@ -978,6 +991,8 @@ export function AddDocumentsModal({
                           )}
                         </span>
                       </button>
+                      {!expanded &&
+                        matches.map((document) => renderDocument(document, 1))}
                       {expanded &&
                         (projectLoading && !projectLoaded ? (
                           <div className="flex justify-center py-3">
@@ -985,27 +1000,18 @@ export function AddDocumentsModal({
                           </div>
                         ) : (
                           <div>
-                            {!query &&
-                              renderProjectFolderRows(project.id, null, 1)}
-                            {(query ? items : rootItems)
-                              .filter(
-                                (document) =>
-                                  !query ||
-                                  document.filename
-                                    .toLowerCase()
-                                    .includes(query),
-                              )
-                              .map((document) => renderDocument(document, 1))}
-                            {!query && (
-                              <DirectoryLoadMoreRow
-                                hasMore={!!projectHasMoreByLevel[rootKey]}
-                                loading={projectLoading}
-                                itemCount={rootItems.length}
-                                onLoadMore={() =>
-                                  void loadProjectLevel(project.id, null, true)
-                                }
-                              />
+                            {renderProjectFolderRows(project.id, null, 1)}
+                            {rootItems.map((document) =>
+                              renderDocument(document, 1),
                             )}
+                            <DirectoryLoadMoreRow
+                              hasMore={!!projectHasMoreByLevel[rootKey]}
+                              loading={projectLoading}
+                              itemCount={rootItems.length}
+                              onLoadMore={() =>
+                                void loadProjectLevel(project.id, null, true)
+                              }
+                            />
                             {projectLoaded &&
                               rootItems.length === 0 &&
                               (index?.children.get(null) ?? []).length === 0 && (
@@ -1018,14 +1024,17 @@ export function AddDocumentsModal({
                     </div>
                   );
                 })}
-                {!query && (
-                  <DirectoryLoadMoreRow
-                    hasMore={projectsHasMore}
-                    loading={loadingMoreProjects}
-                    itemCount={projects.length}
-                    onLoadMore={() => void loadMoreProjects()}
-                  />
-                )}
+                <DirectoryLoadMoreRow
+                  key={query ? "results" : "list"}
+                  hasMore={query ? directorySearch.hasMore : projectsHasMore}
+                  loading={
+                    query ? directorySearch.loadingMore : loadingMoreProjects
+                  }
+                  itemCount={visibleProjects.length}
+                  onLoadMore={() =>
+                    query ? directorySearch.loadMore() : void loadMoreProjects()
+                  }
+                />
               </div>
             )
           ) : (
@@ -1042,7 +1051,17 @@ export function AddDocumentsModal({
                   </div>
                 ))}
               {query ? (
-                filteredDocuments.map((document) => renderDocument(document))
+                <>
+                  {directorySearch.documents.map((document) =>
+                    renderDocument(document),
+                  )}
+                  <DirectoryLoadMoreRow
+                    hasMore={directorySearch.hasMore}
+                    loading={directorySearch.loadingMore}
+                    itemCount={directorySearch.documents.length}
+                    onLoadMore={directorySearch.loadMore}
+                  />
+                </>
               ) : (
                 <>
                   {renderFolderRows(libraryFolders, null)}
@@ -1059,8 +1078,9 @@ export function AddDocumentsModal({
                   />
                 </>
               )}
-              {filteredDocuments.length === 0 &&
-                libraryFolders.length === 0 &&
+              {(query
+                ? directorySearch.documents.length === 0
+                : documents.length === 0 && libraryFolders.length === 0) &&
                 uploadingFilenames.length === 0 && (
                   <p className="py-8 text-center text-sm text-gray-400">
                     {query ? "No matches found" : `No ${activeTab} yet`}

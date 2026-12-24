@@ -498,6 +498,54 @@ export async function getProjectDirectoryLevel(
   );
 }
 
+interface DirectorySearchOptions {
+  search: string;
+  limit: number;
+  offset: number;
+  workspace: RequestWorkspace;
+  signal?: AbortSignal;
+}
+
+function directorySearchParams(
+  view: string,
+  options: DirectorySearchOptions,
+): string {
+  return new URLSearchParams({
+    view,
+    search: options.search,
+    limit: String(options.limit),
+    offset: String(options.offset),
+    workspace: options.workspace,
+  }).toString();
+}
+
+/** Files by name in every folder of the library, not one folder level. */
+export async function searchLibrary(
+  kind: LibraryKind,
+  options: DirectorySearchOptions,
+): Promise<Pick<LibraryCollection, "documents" | "documentsHasMore">> {
+  return apiRequest<Pick<LibraryCollection, "documents" | "documentsHasMore">>(
+    "documents.directory",
+    `/library/${kind}?${directorySearchParams("search", options)}`,
+    { signal: options.signal },
+  );
+}
+
+/** A project that matches by name, number or files, with the files that do. */
+export interface ProjectSearchResult extends Project {
+  documents: Document[];
+}
+
+export async function searchProjectDirectory(
+  options: DirectorySearchOptions,
+): Promise<ProjectSearchResult[]> {
+  return apiRequest<ProjectSearchResult[]>(
+    "projects.manage",
+    `/projects?${directorySearchParams("directory-search", options)}`,
+    { signal: options.signal },
+  );
+}
+
 /**
  * The task pane's IANA time zone (e.g. "Europe/London"), sent with chat
  * requests so the assistant knows the user's local date and time.

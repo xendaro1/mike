@@ -21,6 +21,8 @@ import {
     listProjects,
     listQuickActions,
     listSkills,
+    searchLibrary,
+    searchProjectDirectory,
     streamWordChat,
     uploadStandaloneDocuments,
 } from "../../../word-addin/src/taskpane/api/client";
@@ -74,6 +76,27 @@ describe("Word pickers in an organization's workspace", () => {
         for (const url of urls) expect(url.searchParams.get("workspace")).toBe(ORG);
         expect(urls[2]?.searchParams.get("parent_folder_id")).toBe("folder-1");
         expect(urls[4]?.searchParams.get("surface")).toBe("word");
+    });
+
+    it("searches the organization's library and projects by name", async () => {
+        fetchMock.mockImplementation(async () => json([]));
+        const options = { search: "Lease & deed", limit: 40, offset: 80, workspace: ORG };
+        await searchLibrary("templates", options);
+        await searchProjectDirectory(options);
+
+        const urls = fetchMock.mock.calls.map(([input]) => new URL(String(input)));
+        expect(urls.map((url) => [url.pathname, url.searchParams.get("view")])).toEqual([
+            ["/library/templates", "search"],
+            ["/projects", "directory-search"],
+        ]);
+        for (const url of urls) {
+            expect(Object.fromEntries(url.searchParams)).toMatchObject({
+                search: "Lease & deed",
+                limit: "40",
+                offset: "80",
+                workspace: ORG,
+            });
+        }
     });
 
     it("keeps Personal when no workspace is named", async () => {

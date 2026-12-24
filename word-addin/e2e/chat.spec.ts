@@ -1447,6 +1447,139 @@ test("reports a folder page that failed to load, and retries it on request", asy
   expect(nextPageRequests).toBe(2);
 });
 
+test("searches folders that were never opened, and keeps the selection", async ({
+  addin,
+  page,
+}) => {
+  const document = (id: string, filename: string, folderId: string | null) => ({
+    id,
+    filename,
+    file_type: "pdf",
+    size_bytes: 1024,
+    created_at: "2026-08-08T00:00:00Z",
+    library_folder_id: folderId,
+  });
+  const buried = document("doc-buried", "Engagement letter.pdf", "folder-1");
+  await page.route("**/library/files?*", (route, request) => {
+    const params = new URL(request.url()).searchParams;
+    if (params.get("view") === "search") {
+      const matches = [buried].filter((item) =>
+        item.filename.toLowerCase().includes(params.get("search")!.toLowerCase()),
+      );
+      return route.fulfill({
+        json: { documents: matches, documentsHasMore: false },
+      });
+    }
+    return route.fulfill({
+      json: {
+        documents: [document("doc-root", "Exhibit.pdf", null)],
+        folders: [{ id: "folder-1", name: "Closing set", parent_folder_id: null }],
+        documentsHasMore: false,
+      },
+    });
+  });
+  await addin.gotoTaskpane();
+
+  await page.getByRole("button", { name: "Add documents" }).click();
+  await page.getByRole("menuitem", { name: "Web files" }).click();
+  const modal = page.getByRole("dialog", { name: "Add Documents" });
+  await modal.getByRole("button", { name: /Exhibit\.pdf/ }).click();
+  const search = modal.getByPlaceholder("Search...");
+  await search.fill("engagement");
+  await modal.getByRole("button", { name: /Engagement letter\.pdf/ }).click();
+  await expect(modal.getByText("2 selected")).toBeVisible();
+
+  // The library has a folder, but nothing in it matches.
+  await search.fill("no such file");
+  await expect(modal.getByText("No matches found")).toBeVisible();
+
+  await search.fill("");
+  await expect(modal.getByText("Closing set", { exact: true })).toBeVisible();
+  await expect(modal.getByRole("button", { name: /Exhibit\.pdf/ })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(modal.getByText("2 selected")).toBeVisible();
+});
+
+test("finds a file inside a project and can open the project from the results", async ({
+  addin,
+  page,
+}) => {
+  const letter = {
+    id: "project-doc-1",
+    filename: "Disclosure letter.pdf",
+    file_type: "pdf",
+    size_bytes: 1024,
+    created_at: "2026-08-08T00:00:00Z",
+    folder_id: "project-folder-1",
+  };
+  const project = {
+    id: "project-1",
+    name: "Matter Atlas",
+    cm_number: null,
+    created_at: "2026-08-08T00:00:00Z",
+  };
+  await addin.mockApiJson("GET", "**/library/files?*", { documents: [], folders: [] });
+  await page.route("**/projects?*", (route, request) => {
+    const params = new URL(request.url()).searchParams;
+    return route.fulfill({
+      json:
+        params.get("view") === "directory-search"
+          ? [{ ...project, documents: [letter], folders: [] }]
+          : [],
+    });
+  });
+  await addin.mockApiJson("GET", "**/projects/project-1/directory?*", {
+    documents: [{ ...letter, id: "project-doc-2", filename: "Index.pdf", folder_id: null }],
+    folders: [{ id: "project-folder-1", name: "Correspondence", parent_folder_id: null }],
+    documentsHasMore: false,
+  });
+  await addin.gotoTaskpane();
+
+  await page.getByRole("button", { name: "Add documents" }).click();
+  await page.getByRole("menuitem", { name: "Web files" }).click();
+  const modal = page.getByRole("dialog", { name: "Add Documents" });
+  await modal.getByRole("button", { name: "Projects" }).click();
+  await expect(modal.getByText("No projects yet")).toBeVisible();
+  await modal.getByPlaceholder("Search...").fill("disclosure");
+  await modal.getByRole("button", { name: /Disclosure letter\.pdf/ }).click();
+  await expect(modal.getByText("1 selected")).toBeVisible();
+
+  await modal.getByRole("button", { name: /Matter Atlas/ }).click();
+  await expect(modal.getByText("Correspondence", { exact: true })).toBeVisible();
+  await expect(modal.getByText("Index.pdf")).toBeVisible();
+});
+
+test("a failed document search says so and searches again on request", async ({
+  addin,
+  page,
+}) => {
+  let failing = true;
+  await page.route("**/library/files?*", (route, request) => {
+    if (new URL(request.url()).searchParams.get("view") !== "search") {
+      return route.fulfill({ json: { documents: [], folders: [] } });
+    }
+    if (failing) return route.fulfill({ status: 503, json: { detail: "down" } });
+    return route.fulfill({ json: { documents: [], documentsHasMore: false } });
+  });
+  await addin.gotoTaskpane();
+
+  await page.getByRole("button", { name: "Add documents" }).click();
+  await page.getByRole("menuitem", { name: "Web files" }).click();
+  const modal = page.getByRole("dialog", { name: "Add Documents" });
+  await modal.getByPlaceholder("Search...").fill("lease");
+  await expect(modal.getByRole("alert")).toContainText(
+    "Mike is temporarily unavailable",
+  );
+  await expect(modal.getByText("No matches found")).toHaveCount(0);
+
+  failing = false;
+  await modal.getByRole("button", { name: "Search again" }).click();
+  await expect(modal.getByText("No matches found")).toBeVisible();
+  await expect(modal.getByRole("alert")).toHaveCount(0);
+});
+
 test("uploads desktop files directly from the document source menu", async ({
   addin,
   page,

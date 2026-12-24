@@ -111,6 +111,8 @@ export {
   listSkills,
   postWordChatToolResult,
   readSSE,
+  searchLibrary,
+  searchProjectDirectory,
   streamWordChat,
   streamWordChatTurn,
   stopWordChatTurn,
@@ -126,6 +128,7 @@ export {
 export type {
   ApiKeyStatus,
   Org,
+  ProjectSearchResult,
   RequestWorkspace,
   UploadOutcome,
   UploadProgress,
