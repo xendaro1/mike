@@ -1,4 +1,4 @@
-// Re-authorize and build a durable export artifact. Retried requests overwrite the same path.
+// Re-authorize and build a durable export artifact. Each attempt of a job writes its own path.
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -29,6 +29,7 @@ import { buildEverythingArchive, writeZip } from "./buildEverythingArchive";
 import type { Db } from "../../lib/supabase";
 import type { ExportBuildRequest } from "./exportContracts";
 import { buildMemoryArchive } from "../../lib/memory/archive";
+import { exportArtifactKey } from "../../lib/dbq/exportJob";
 import { NonRetryableJobError } from "../../lib/dbq/runner";
 import { memberDataActionAllowed } from "../../modules/orgs/orgs.service";
 import { MAX_ZIP_EXPORT_BYTES, uniqueArchiveFilename } from "../../lib/zipExport";
@@ -193,7 +194,7 @@ async function buildDocumentsZipExport(db: Db, job: ExportBuildRequest, userId: 
     }));
     const filename = "documents.zip";
     const contentType = "application/zip";
-    const storagePath = artifactStoragePath(userId, job, filename);
+    const storagePath = exportArtifactKey({ userId, jobId: job.id, attempt: job.attempt }, filename);
     const scratch = await mkdtemp(path.join(tmpdir(), "mike-documents-zip-"));
     try {
         const target = path.join(scratch, filename);
@@ -218,14 +219,6 @@ async function buildMemoryZipExport(
         contentType: "application/zip",
     };
 }
-/**
- * Where an export's file goes: namespaced under the user (account erasure
- * purges the prefix) and keyed by job id (a re-run overwrites its own
- * artifact — idempotent).
- */
-function artifactStoragePath(userId: string, job: ExportBuildRequest, filename: string): string {
-    return `exports/${userId}/${job.id}-${filename}`;
-}
 export async function buildExport(db: Db, job: ExportBuildRequest): Promise<Record<string, unknown>> {
     const userId = job.payload.userId as string | undefined;
     const type = job.payload.type as ExportType | undefined;
@@ -247,7 +240,7 @@ export async function buildExport(db: Db, job: ExportBuildRequest): Promise<Reco
     if (type === "everything-zip") {
         const parts = await buildEverythingArchive(
             db,
-            { jobId: job.id, userId, userEmail, orgId },
+            { jobId: job.id, attempt: job.attempt, userId, userEmail, orgId },
             {
                 head: headFile,
                 open: createFileReadStream,
@@ -278,7 +271,7 @@ export async function buildExport(db: Db, job: ExportBuildRequest): Promise<Reco
         : type === "memory-zip"
             ? await buildMemoryZipExport(db, userId, userEmail, orgId)
             : await buildJsonExport(db, userId, userEmail, type, orgId);
-    const storagePath = artifactStoragePath(userId, job, artifact.filename);
+    const storagePath = exportArtifactKey({ userId, jobId: job.id, attempt: job.attempt }, artifact.filename);
     const body = artifact.body;
     await uploadFile(storagePath, body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength) as ArrayBuffer, artifact.contentType);
     // The completion audit row replaces the one the old sync route wrote.

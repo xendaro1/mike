@@ -318,6 +318,7 @@ maybeDescribe("exports carry only the exporter's data", () => {
             it("the Export all archive, every part and every file in it", async () => {
                 const built = await buildExport(admin(), {
                     id: randomUUID(),
+                    attempt: 1,
                     payload: { userId: alice.id, userEmail: alice.email, type: "everything-zip", orgId: orgId() },
                 });
                 const parts = built.parts as { storage_path: string }[];
@@ -370,7 +371,7 @@ maybeDescribe("exports carry only the exporter's data", () => {
 
         it("refuses an organization Alice is not in", async () => {
             const payload = { userId: alice.id, userEmail: alice.email, type: "account", orgId: other };
-            await expect(buildExport(admin(), { id: randomUUID(), payload })).rejects.toThrow(/not allowed/);
+            await expect(buildExport(admin(), { id: randomUUID(), attempt: 1, payload })).rejects.toThrow(/not allowed/);
         });
 
         it.each([
@@ -386,7 +387,7 @@ maybeDescribe("exports carry only the exporter's data", () => {
             try {
                 const payload = { userId: alice.id, userEmail: alice.email, type: "documents-zip", document_ids: [ids.aliceDoc, docId()] };
                 // The build skips what Alice cannot read now and zips the rest.
-                const built = await buildExport(admin(), { id: randomUUID(), payload });
+                const built = await buildExport(admin(), { id: randomUUID(), attempt: 1, payload });
                 const JSZip = (await import("jszip")).default;
                 const raw = await downloadFile(built.storage_path as string);
                 const zip = await JSZip.loadAsync(Buffer.from(raw!));

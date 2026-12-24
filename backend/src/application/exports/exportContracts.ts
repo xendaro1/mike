@@ -57,5 +57,7 @@ export const MAX_ZIP_EXPORT_DOCUMENTS = 500;
 /** Durable request identity and stored input; execution revalidates permissions. */
 export type ExportBuildRequest = {
     id: string;
+    /** Which attempt of the job this is; its files are stored under it. */
+    attempt: number;
     payload: Record<string, unknown>;
 };

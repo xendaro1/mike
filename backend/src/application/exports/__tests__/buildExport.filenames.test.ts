@@ -56,6 +56,7 @@ import { buildExport } from "../buildExport";
 
 const job: ExportBuildRequest = {
     id: "export-1",
+    attempt: 1,
     payload: { userId: "u1", type: "documents-zip", document_ids: ["d1", "d2"] },
 };
 const db = {

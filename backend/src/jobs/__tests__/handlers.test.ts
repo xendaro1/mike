@@ -230,7 +230,8 @@ function makeDb(selectData: unknown[] = []) {
                 state.filters[c] = v;
                 return b;
             },
-            // The export build's own job row, read as it ends: not canceled.
+            // The export build's own job row, read as it ends: still
+            // claimed, not canceled.
             async maybeSingle() {
                 return { data: { payload: {} }, error: null };
             },
@@ -491,7 +492,7 @@ describe("handleExportBuild", () => {
         );
         expect(buildUserAccountExport).toHaveBeenCalled();
         const [path, , contentType] = uploadFile.mock.calls[0];
-        expect(path).toMatch(/^exports\/u1\/job-1-/);
+        expect(path).toMatch(/^exports\/u1\/job-1-1-/);
         expect(contentType).toBe("application/json");
         expect(out.storage_path).toBe(path);
         expect(out.filename).toMatch(/\.json$/);
@@ -508,13 +509,13 @@ describe("handleExportBuild", () => {
         ["playbooks", "export.playbooks"],
         ["skills", "export.skills"],
     ])("builds and audits the %s export as JSON", async (type, action) => {
-        // The real builder, over empty tables (and the job's own row).
+        // The real builder, over empty tables (and the job's own claimed row).
         const out = await handleExportBuild(
-            makeExportDb({ db_jobs: [{ id: "job-1", payload: {} }] }).db,
+            makeExportDb({ db_jobs: [{ id: "job-1", payload: {}, status: "running", attempts: 1, claimed_at: null }] }).db,
             JOB("export.build", { userId: "u1", type }),
         );
         const [path, body, contentType] = uploadFile.mock.calls[0];
-        expect(path).toMatch(new RegExp(`^exports/u1/job-1-mike-${type}-export-`));
+        expect(path).toMatch(new RegExp(`^exports/u1/job-1-1-mike-${type}-export-`));
         expect(contentType).toBe("application/json");
         const parsed = JSON.parse(Buffer.from(body as ArrayBuffer).toString("utf8"));
         expect(parsed.workspace).toEqual({ personal: true });
@@ -554,7 +555,7 @@ describe("handleExportBuild", () => {
         );
         const [path, , contentType] = uploadFile.mock.calls[0];
         expect(path).toBe(
-            "exports/u1/job-1-mike-memory-export.zip",
+            "exports/u1/job-1-1-mike-memory-export.zip",
         );
         expect(contentType).toBe("application/zip");
         expect(out.filename).toBe("mike-memory-export.zip");
@@ -619,7 +620,7 @@ describe("handleExportBuild", () => {
             query,
         );
         const [path, , contentType] = uploadFile.mock.calls[0];
-        expect(path).toBe("exports/u1/job-1-my-activity.csv");
+        expect(path).toBe("exports/u1/job-1-1-my-activity.csv");
         expect(contentType).toMatch(/^text\/csv/);
         expect(out.filename).toBe("my-activity.csv");
         expect(out.content_type).toMatch(/^text\/csv/);
@@ -661,7 +662,7 @@ describe("handleExportBuild", () => {
             attachActiveVersionPaths.mock.calls.map(([, docs]) => docs.map((doc) => doc.id)),
         ).toEqual([["d1"]]);
         const [path, , contentType] = uploadFileFromPath.mock.calls[0];
-        expect(path).toBe("exports/u1/job-1-documents.zip");
+        expect(path).toBe("exports/u1/job-1-1-documents.zip");
         expect(contentType).toBe("application/zip");
         expect(out.filename).toBe("documents.zip");
         expect(out.content_type).toBe("application/zip");

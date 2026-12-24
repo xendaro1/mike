@@ -17,8 +17,8 @@ import { AppError } from "../appError";
 import { createServerSupabase } from "../supabase";
 import { jobErrorMessage } from "./jobError";
 import { runIsolated } from "./jobScope";
-import { exportArtifactPaths } from "./exportJob";
-import { deleteFile } from "../storage";
+import { storedExportFiles } from "./exportJob";
+import { deleteFile, listFiles } from "../storage";
 import { mapWithConcurrency } from "../concurrency";
 import { mutateInBatches } from "../batchedQuery";
 
@@ -480,24 +480,30 @@ export function createDbJobPool(
 }
 
 /**
- * Retention sweep. Export artifacts get their storage object removed before
- * the row goes (the row's result is the only pointer to the file — deleting
- * it first would leak the object forever).
+ * Retention sweep. Export artifacts get their storage objects removed before
+ * the row goes (the row is the only pointer to the files — deleting it first
+ * would leak the objects forever).
  */
 export async function runDbJobRetentionSweep(
     db: Db,
     opts?: {
         deleteStoredFile?: (path: string) => Promise<void>;
+        listStoredFiles?: (prefix: string) => Promise<string[]>;
         exportRetentionMs?: number;
     },
 ): Promise<void> {
     const deleteStoredFile = opts?.deleteStoredFile ?? deleteFile;
+    const listStoredFiles = opts?.listStoredFiles ?? listFiles;
     const exportRetentionMs =
         opts?.exportRetentionMs ?? 24 * 60 * 60 * 1000;
 
     // 1. Expire export artifacts (their download links stop working here —
-    //    documented as a 24h availability window).
+    //    documented as a 24h availability window). A failed export can have
+    //    left files too, from an attempt that crashed or lost its claim, so
+    //    its files go on the same schedule; its row stays for inspection as
+    //    long as any failed row does.
     const exportCutoff = new Date(Date.now() - exportRetentionMs).toISOString();
+    const failedCutoffMs = Date.now() - FAILED_RETENTION_MS;
     //    Drain the backlog in keyset batches: one capped batch per hourly
     //    sweep fell behind for good once more than 2,400 exports finished
     //    in a day. Rows kept after a failed file delete sort before the
@@ -506,32 +512,30 @@ export async function runDbJobRetentionSweep(
     for (let batch = 0; batch < EXPORT_EXPIRY_MAX_BATCHES; batch++) {
         let query = db
             .from("db_jobs")
-            .select("id, result")
+            .select("id, status, payload, result, finished_at")
             .eq("kind", "export.build")
-            .eq("status", "done")
+            .in("status", ["done", "failed"])
             .lt("finished_at", exportCutoff)
             .order("id", { ascending: true })
             .limit(EXPORT_EXPIRY_BATCH);
         if (after) query = query.gt("id", after);
         const { data: expired } = await query;
-        const rows = (expired ?? []) as Pick<DbJob, "id" | "result">[];
+        const rows = (expired ?? []) as Pick<DbJob, "id" | "status" | "payload" | "result" | "finished_at">[];
         // Objects are removed a few at a time rather than one after another,
         // and the rows whose object is gone are deleted together.
         const removable = await mapWithConcurrency(rows, STORAGE_DELETE_CONCURRENCY, async (row) => {
-            const paths = exportArtifactPaths(row.result);
-            if (paths.length > 0) {
-                try {
-                    for (const path of paths) await deleteStoredFile(path);
-                } catch (err) {
-                    // Keep the row so the next sweep retries the file delete.
-                    console.error("[dbq] export artifact delete failed", {
-                        id: row.id,
-                        err,
-                    });
-                    return null;
-                }
+            try {
+                for (const path of await storedExportFiles(row, listStoredFiles)) await deleteStoredFile(path);
+            } catch (err) {
+                // Keep the row so the next sweep retries the file delete.
+                console.error("[dbq] export artifact delete failed", {
+                    id: row.id,
+                    err,
+                });
+                return null;
             }
-            return row.id;
+            const kept = row.status === "failed" && Date.parse(row.finished_at ?? "") >= failedCutoffMs;
+            return kept ? null : row.id;
         });
         try {
             await mutateInBatches(
@@ -548,9 +552,9 @@ export async function runDbJobRetentionSweep(
     }
 
     // 2. Drop old finished rows — EXCEPT export.build. Step 1 is the only
-    //    deleter of done export rows because it removes the storage object
-    //    before the row: a row it kept after a failed file delete is retry
-    //    state, and this generic purge sweeping it at the 7-day boundary
+    //    deleter of finished export rows because it removes the storage
+    //    objects before the row: a row it kept after a failed file delete is
+    //    retry state, and these generic purges sweeping it at their boundary
     //    would erase the only pointer to the artifact and leak a full copy
     //    of the user's data — the exact leak the docstring above promises
     //    not to commit.
@@ -561,15 +565,14 @@ export async function runDbJobRetentionSweep(
         .eq("status", "done")
         .neq("kind", "export.build")
         .lt("finished_at", doneCutoff);
-    const failedCutoff = new Date(
-        Date.now() - FAILED_RETENTION_MS,
-    ).toISOString();
+    const failedCutoff = new Date(failedCutoffMs).toISOString();
     await db
         .from("db_jobs")
         .delete()
         .eq("status", "failed")
         .neq("kind", "storage.cleanup")
         .neq("kind", "document.cleanup")
+        .neq("kind", "export.build")
         .lt("finished_at", failedCutoff);
 
     // 3. Curator receipts. memory_consolidation_results rows exist so a

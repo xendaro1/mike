@@ -137,10 +137,10 @@ describe("buildEverythingArchive", () => {
         const { db } = makeExportDb(tablesWithFiles());
         const storage = fakeStorage();
 
-        const parts = await buildEverythingArchive(db, { jobId: "job-1", userId, userEmail: email, orgId: null }, storage.deps);
+        const parts = await buildEverythingArchive(db, { jobId: "job-1", attempt: 1, userId, userEmail: email, orgId: null }, storage.deps);
 
         expect(parts).toHaveLength(1);
-        expect(parts[0].storage_path).toBe(`exports/${userId}/job-1-part-1.zip`);
+        expect(parts[0].storage_path).toBe(`exports/${userId}/job-1-1-part-1.zip`);
         expect(parts[0].filename).toMatch(/^mike-export-everything-u1-.*\.zip$/);
         const zip = await unzip(storage.uploads.get(parts[0].storage_path)!);
         // Only the files planParts counted: no folder records beside them.
@@ -202,7 +202,7 @@ describe("buildEverythingArchive", () => {
             const { db } = makeExportDb(tables);
             const storage = fakeStorage();
 
-            const parts = await buildEverythingArchive(db, { jobId: "job-1", userId, userEmail: email, orgId: null }, storage.deps);
+            const parts = await buildEverythingArchive(db, { jobId: "job-1", attempt: 1, userId, userEmail: email, orgId: null }, storage.deps);
             const zip = await unzip(storage.uploads.get(parts[0].storage_path)!);
 
             // A strict UTF-8 decode, so a byte cut down to a control
@@ -225,14 +225,14 @@ describe("buildEverythingArchive", () => {
     it("reads one stored file at a time, only as the ZIP is written", async () => {
         const { db } = makeExportDb(tablesWithFiles());
         const storage = fakeStorage();
-        await buildEverythingArchive(db, { jobId: "job-1", userId, userEmail: email, orgId: null }, storage.deps);
+        await buildEverythingArchive(db, { jobId: "job-1", attempt: 1, userId, userEmail: email, orgId: null }, storage.deps);
         expect(storage.stats()).toEqual({ maxOpen: 1, opened: 6 });
     });
 
     it("covers only the workspace it is asked for", async () => {
         const { db } = makeExportDb(tablesWithFiles());
         const storage = fakeStorage();
-        const parts = await buildEverythingArchive(db, { jobId: "job-2", userId, userEmail: email, orgId: org }, storage.deps);
+        const parts = await buildEverythingArchive(db, { jobId: "job-2", attempt: 1, userId, userEmail: email, orgId: org }, storage.deps);
         const zip = await unzip(storage.uploads.get(parts[0].storage_path)!);
         expect(Object.keys(zip.files).some((name) => name.startsWith("files/library/files/"))).toBe(false);
         expect(parts[0].filename).toContain("-org-firm");
@@ -246,11 +246,11 @@ describe("buildEverythingArchive", () => {
         const storage = fakeStorage(files);
         storage.deps.partMaxBytes = 60;
 
-        const parts = await buildEverythingArchive(db, { jobId: "job-3", userId, userEmail: email, orgId: null }, storage.deps);
+        const parts = await buildEverythingArchive(db, { jobId: "job-3", attempt: 1, userId, userEmail: email, orgId: null }, storage.deps);
 
         expect(parts.length).toBeGreaterThan(1);
         parts.forEach((part, index) => {
-            expect(part.storage_path).toBe(`exports/${userId}/job-3-part-${index + 1}.zip`);
+            expect(part.storage_path).toBe(`exports/${userId}/job-3-1-part-${index + 1}.zip`);
             expect(part.filename).toMatch(new RegExp(`-part-${index + 1}-of-${parts.length}\\.zip$`));
         });
         const listed: string[] = [];
@@ -269,6 +269,20 @@ describe("buildEverythingArchive", () => {
         expect(listed).toHaveLength(5);
     });
 
+    it("keeps each attempt's parts apart, so a failed one removes only its own", async () => {
+        const { db } = makeExportDb(tablesWithFiles());
+        const input = { jobId: "job-5", userId, userEmail: email, orgId: null };
+        const first = fakeStorage(storedFiles(), { failOn: "documents/u1/skill-asset/v1.md" });
+        const second = fakeStorage();
+        first.deps.partMaxBytes = second.deps.partMaxBytes = 60;
+
+        const parts = await buildEverythingArchive(db, { ...input, attempt: 2 }, second.deps);
+        await expect(buildEverythingArchive(db, { ...input, attempt: 1 }, first.deps)).rejects.toThrow("storage read failed");
+
+        expect(first.removed.length).toBeGreaterThan(0);
+        expect(parts.filter((part) => first.removed.includes(part.storage_path))).toEqual([]);
+    });
+
     it("fails without leaving a part behind when a stored file cannot be read", async () => {
         const { db } = makeExportDb(tablesWithFiles());
         const files = storedFiles();
@@ -276,7 +290,7 @@ describe("buildEverythingArchive", () => {
         storage.deps.partMaxBytes = 60;
 
         await expect(
-            buildEverythingArchive(db, { jobId: "job-4", userId, userEmail: email, orgId: null }, storage.deps),
+            buildEverythingArchive(db, { jobId: "job-4", attempt: 1, userId, userEmail: email, orgId: null }, storage.deps),
         ).rejects.toThrow("storage read failed");
         expect(storage.removed).toEqual([...storage.uploads.keys()]);
         // The scratch files are gone too.

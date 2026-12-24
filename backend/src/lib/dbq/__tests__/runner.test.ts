@@ -1,9 +1,10 @@
 import { describe, it, expect, vi } from "vitest";
 
 vi.mock("../../supabase", () => ({ createServerSupabase: vi.fn() }));
-vi.mock("../../storage", () => ({ deleteFile: vi.fn() }));
+vi.mock("../../storage", () => ({ deleteFile: vi.fn(), listFiles: vi.fn(async () => []) }));
 
 import { createServerSupabase } from "../../supabase";
+import { tableDb } from "../../../__tests__/helpers/tableDb";
 
 import {
     NonRetryableJobError,
@@ -523,7 +524,51 @@ describe("runDbJobRetentionSweep", () => {
         const failedPurge = db.deletes.find(
             (d) => d.status === "failed" && "lt:finished_at" in d,
         );
-        expect(failedPurge?.["neq:kind"]).toEqual(["storage.cleanup", "document.cleanup"]);
+        expect(failedPurge?.["neq:kind"]).toEqual(["storage.cleanup", "document.cleanup", "export.build"]);
+    });
+
+    describe("export files no result names", () => {
+        const DAY_MS = 24 * 60 * 60 * 1000;
+        const daysAgo = (days: number) => new Date(Date.now() - days * DAY_MS).toISOString();
+        const exportRow = (id: string, status: string, finishedDaysAgo: number, result: unknown = null) => ({
+            id, kind: "export.build", status, result,
+            payload: { userId: "u1", type: "account" }, finished_at: daysAgo(finishedDaysAgo),
+        });
+        /** Sweep `rows` over `keys` in storage; what is left of each. */
+        async function sweep(rows: ReturnType<typeof exportRow>[], keys: string[], failDelete = false) {
+            const stored = new Set(keys);
+            const { db, tables } = tableDb({ db_jobs: rows });
+            await runDbJobRetentionSweep(db, {
+                listStoredFiles: async (prefix) => [...stored].filter((key) => key.startsWith(prefix)),
+                deleteStoredFile: async (key) => {
+                    if (failDelete) throw new Error("storage down");
+                    stored.delete(key);
+                },
+            });
+            return { files: [...stored], rows: tables.db_jobs.map((row) => row.id) };
+        }
+
+        it("removes a failed export's files after a day and keeps its row for inspection", async () => {
+            expect(await sweep(
+                [exportRow("old", "failed", 2), exportRow("new", "failed", 0.5)],
+                ["exports/u1/old-1-a.json", "exports/u1/old-2-a.json", "exports/u1/new-1-a.json"],
+            )).toEqual({ files: ["exports/u1/new-1-a.json"], rows: ["old", "new"] });
+        });
+
+        it("drops a failed export's row at 30 days, once its files are gone", async () => {
+            const rows = () => [exportRow("old", "failed", 31)];
+            const keys = ["exports/u1/old-1-a.json"];
+            expect(await sweep(rows(), keys)).toEqual({ files: [], rows: [] });
+            // A row whose files could not be deleted is what the next sweep retries from.
+            expect(await sweep(rows(), keys, true)).toEqual({ files: keys, rows: ["old"] });
+        });
+
+        it("removes what a finished export's crashed attempt left beside its file", async () => {
+            expect(await sweep(
+                [exportRow("done", "done", 2, { storage_path: "exports/u1/done-2-a.json" })],
+                ["exports/u1/done-1-a.json", "exports/u1/done-2-a.json"],
+            )).toEqual({ files: [], rows: [] });
+        });
     });
 });
 
