@@ -9,6 +9,7 @@ import { extractLegacyOfficeText, extractPdfText, extractPdfTextForModel } from 
 import { spreadsheetToLLMText } from "../spreadsheet";
 import { extractDocumentMarkdown } from "./documentMarkdown";
 import { extractDocumentText } from "./documentText";
+import { extractPlaybookWordStructure } from "./playbookWord";
 import { assertZipExpansionWithin } from "./zipExpansion";
 
 async function mammothRawText(bytes: ArrayBuffer): Promise<string> {
@@ -45,6 +46,9 @@ export const EXTRACTION_OPS = {
     await assertZipExpansionWithin(Buffer.from(bytes), maxExpandedBytes ?? NaN);
     return mammothRawText(bytes);
   },
+  /** Playbook paragraph/table structure with stable source references. */
+  playbookWordStructure: (bytes: ArrayBuffer, _fileType: string, maxExpandedBytes?: number) =>
+    extractPlaybookWordStructure(Buffer.from(bytes), { maxExpandedBytes }),
 };
 
 export type ExtractionOps = typeof EXTRACTION_OPS;

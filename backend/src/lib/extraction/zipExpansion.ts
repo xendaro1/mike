@@ -5,11 +5,14 @@ import { ExtractionLimitError } from "./limits";
 const MAX_ENTRIES = 1000;
 
 /**
- * Refuse an archive that expands past `maxExpandedBytes`. Counts the bytes
- * actually decompressed: the sizes a ZIP declares in its central directory
+ * Load an archive only when its entry count and actual decompressed bytes fit
+ * the supplied budget. The sizes a ZIP declares in its central directory
  * cannot establish a limit for a forged archive.
  */
-export async function assertZipExpansionWithin(bytes: Buffer, maxExpandedBytes: number): Promise<void> {
+export async function loadZipWithinExpansionLimit(
+  bytes: Buffer,
+  maxExpandedBytes: number,
+): Promise<JSZip> {
   if (!Number.isFinite(maxExpandedBytes) || maxExpandedBytes <= 0) {
     throw new ExtractionLimitError("no expansion budget was given");
   }
@@ -33,4 +36,13 @@ export async function assertZipExpansionWithin(bytes: Buffer, maxExpandedBytes: 
       stream.on("end", resolve);
     });
   }
+  return zip;
+}
+
+/** Refuse an archive that exceeds the shared ZIP expansion limits. */
+export async function assertZipExpansionWithin(
+  bytes: Buffer,
+  maxExpandedBytes: number,
+): Promise<void> {
+  await loadZipWithinExpansionLimit(bytes, maxExpandedBytes);
 }

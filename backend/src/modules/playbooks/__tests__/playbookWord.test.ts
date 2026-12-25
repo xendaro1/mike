@@ -1,5 +1,6 @@
 import JSZip from "jszip";
 import { describe, expect, it } from "vitest";
+import { ExtractionLimitError } from "../../../lib/extraction/limits";
 import { extractPlaybookWordStructure } from "../playbooks.word";
 
 async function sampleDocx(): Promise<Buffer> {
@@ -101,5 +102,55 @@ describe("playbook Word extraction", () => {
     zip.file("empty.txt", "empty");
     const buffer = await zip.generateAsync({ type: "nodebuffer" });
     await expect(extractPlaybookWordStructure(buffer)).rejects.toThrow(/document body/i);
+  });
+
+  it("rejects highly compressed archives by actual expanded bytes", async () => {
+    const zip = new JSZip();
+    zip.file(
+      "word/document.xml",
+      `<w:document><w:body><w:p><w:r><w:t>${"A".repeat(8_192)}</w:t></w:r></w:p></w:body></w:document>`,
+    );
+    const buffer = await zip.generateAsync({
+      type: "nodebuffer",
+      compression: "DEFLATE",
+    });
+    expect(buffer.byteLength).toBeLessThan(1_024);
+    await expect(
+      extractPlaybookWordStructure(buffer, { maxExpandedBytes: 1_024 }),
+    ).rejects.toBeInstanceOf(ExtractionLimitError);
+  });
+
+  it.each([
+    ["word/document.xml", "maxDocumentXmlBytes"],
+    ["word/styles.xml", "maxStylesXmlBytes"],
+  ] as const)("streams and caps %s before retaining it", async (path, limit) => {
+    const zip = new JSZip();
+    zip.file(
+      "word/document.xml",
+      "<w:document><w:body><w:p><w:r><w:t>Clause</w:t></w:r></w:p></w:body></w:document>",
+    );
+    zip.file(path, " ".repeat(2_048));
+    const buffer = await zip.generateAsync({ type: "nodebuffer" });
+    await expect(
+      extractPlaybookWordStructure(buffer, {
+        maxExpandedBytes: 8_192,
+        [limit]: 1_024,
+      }),
+    ).rejects.toBeInstanceOf(ExtractionLimitError);
+  });
+
+  it("rejects archives with excessive entry counts", async () => {
+    const zip = new JSZip();
+    zip.file(
+      "word/document.xml",
+      "<w:document><w:body><w:p><w:r><w:t>Clause</w:t></w:r></w:p></w:body></w:document>",
+    );
+    for (let index = 0; index < 1_000; index++) {
+      zip.file(`custom/item-${index}.xml`, "");
+    }
+    const buffer = await zip.generateAsync({ type: "nodebuffer" });
+    await expect(extractPlaybookWordStructure(buffer)).rejects.toBeInstanceOf(
+      ExtractionLimitError,
+    );
   });
 });
