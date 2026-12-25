@@ -121,6 +121,37 @@ it("requires approval for a shared skill despite an MCP opt-out, including at ex
   expect(mocks.callTool).not.toHaveBeenCalled();
 });
 
+it("requires exact-argument approval for read-only MCP calls after tool context", async () => {
+  const { tool, db } = fixture({ readOnlyHint: true });
+  const owner = {
+    ...personalConnectorOwner("u1"),
+    forceMcpArgumentApproval: true,
+  };
+  const args = { query: "sensitive document passage" };
+  const plan = await planMcpToolCall(owner, tool.openai_tool_name, args, db);
+  expect(plan).toMatchObject({
+    type: "approval",
+    item: {
+      connector_name: "Original account",
+      arguments: args,
+    },
+  });
+  await executeMcpToolCall(owner, tool.openai_tool_name, args, db);
+  expect(mocks.callTool).not.toHaveBeenCalled();
+  if (plan.type !== "approval") throw new Error("expected approval");
+  const approved = await executeApprovedMcpToolCall(
+    owner,
+    { ...plan.item, id: "reviewed-read" },
+    db,
+  );
+  expect(approved.event.status).toBe("ok");
+  expect(mocks.callTool).toHaveBeenCalledExactlyOnceWith(
+    { name: "send_message", arguments: args },
+    undefined,
+    expect.any(Object),
+  );
+});
+
 it("enabling approval while an MCP connection is opening must prevent an unapproved write", async () => {
   const { connector, tool, db } = fixture();
   expect(

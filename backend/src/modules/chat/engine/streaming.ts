@@ -340,10 +340,12 @@ export async function runLLMStream(params: {
   includeAskInputs?: boolean;
   /**
    * The surface continues a paused turn from an ask_inputs_response, so a
-   * connector write can wait there for the user's approval. Surfaces without
-   * that continuation refuse writes that need approval instead.
+   * connector action can wait there for the user's approval. Surfaces without
+   * that continuation refuse actions that need approval instead.
    */
   connectorApprovals?: boolean;
+  /** Inherited by subagents whose task was composed from untrusted context. */
+  forceMcpArgumentApproval?: boolean;
   /**
    * May this turn WRITE documents (edit_document, replicate_document, the
    * generate_* family)? Defaults to true; pass false and those tools are
@@ -589,6 +591,16 @@ export async function runLLMStream(params: {
   // one assistant response. The guard is invalidated when edit_document
   // changes that document so a post-edit verification read can still happen.
   const turnReadState: TurnReadState = new Map();
+  // Monotonic for this model run: prior external results replay inside the
+  // untrusted fence, provider-native web content can enter during a step, and
+  // new tool results join after each step. Later MCP arguments may carry any
+  // of them and therefore require exact review.
+  let mcpArgumentsNeedReview =
+    params.forceMcpArgumentApproval === true ||
+    webSearch === "provider" ||
+    chatMessages.some((message) =>
+      message.content.includes("<untrusted-content "),
+    );
   const courtlistenerTurnState: CourtlistenerTurnState =
     subagentRun?.courtlistenerTurnState ?? { casesByClusterId: new Map() };
   const webTurnState =
@@ -790,6 +802,7 @@ export async function runLLMStream(params: {
         },
         includeAskInputs: false,
         connectorApprovals: canPauseForApproval,
+        forceMcpArgumentApproval: mcpArgumentsNeedReview,
         allowDocumentMutation,
         emitDone: false,
       }),
@@ -1150,6 +1163,7 @@ export async function runLLMStream(params: {
               nonce,
               {
                 connectorApprovals: canPauseForApproval,
+                forceMcpArgumentApproval: mcpArgumentsNeedReview,
                 userEmail,
                 orgId,
                 model: selectedModel,
@@ -1164,12 +1178,18 @@ export async function runLLMStream(params: {
             // saved a new version, a created document. Keep their events in the
             // turn the route stores as failed or stopped.
             recordBatchEvents(batch);
+            if (batch.toolResults.length > 0) {
+              mcpArgumentsNeedReview = true;
+            }
             // A call that rejects after the turn was stopped ends it as stopped,
             // the outcome its readers were already told.
             throwIfAborted(signal);
             throw error;
           }
           recordBatchEvents(batch, completed);
+          if (completed.toolResults.length > 0) {
+            mcpArgumentsNeedReview = true;
+          }
           return completed;
         };
         const completed = await runServerBatch(toolCalls, turnReadState);
@@ -1266,6 +1286,7 @@ export async function runLLMStream(params: {
               error: `Tool '${c.name}' is not available.`,
             }),
         }));
+        if (results.length > 0) mcpArgumentsNeedReview = true;
         // Recorded before a pause too, so a continued subagent knows what
         // already ran beside the actions awaiting approval.
         subagentRun?.onToolBatch(
