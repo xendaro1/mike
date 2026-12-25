@@ -37,6 +37,7 @@ import { requireTrustedOrigin } from "../../middleware/trustedOrigin";
 import {
   applyHandoffSession,
   buildCallbackUrl,
+  claimAnonymousAuthMailBudget,
   challengeAndVerifyMfa,
   challengeMfaFactor,
   consumeWordHandoff,
@@ -230,6 +231,27 @@ authRouter.post("/signup", asyncRoute(async (req, res) => {
       code: "disposable_email",
       detail: DISPOSABLE_EMAIL_DETAIL,
     });
+  }
+
+  try {
+    const reserved = await claimAnonymousAuthMailBudget(
+      createServerSupabase(),
+      "signup",
+    );
+    if (!reserved) {
+      return res.status(429).json(rateLimitedBody(
+        "Too many sign-ups have been requested. Please try again later.",
+      ));
+    }
+  } catch (error) {
+    return sendInternalError(
+      res,
+      new AppError(
+        "auth.mail_budget_failed",
+        "Authentication mail capacity could not be reserved",
+        { cause: error },
+      ),
+    );
   }
 
   try {
@@ -476,6 +498,11 @@ authRouter.post("/password-reset", asyncRoute(async (req, res) => {
   const email = emailSchema.safeParse(req.body?.email);
   if (email.success) {
     try {
+      const reserved = await claimAnonymousAuthMailBudget(
+        createServerSupabase(),
+        "recovery",
+      );
+      if (!reserved) return res.status(204).end();
       const client = createRequestSupabase(req, res);
       const { error } = await sendPasswordReset(
         client,
