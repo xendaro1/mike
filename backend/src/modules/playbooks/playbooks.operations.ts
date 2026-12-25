@@ -32,6 +32,10 @@ export type {
 } from "./playbooks.types";
 import crypto from "node:crypto";
 import { AppError } from "../../lib/appError";
+import {
+  ExtractionLimitError,
+  withBackgroundExtraction,
+} from "../../lib/extraction/isolated";
 import { safeError } from "../../lib/safeError";
 const { jsonrepair } = require("jsonrepair") as {
   jsonrepair: (text: string) => string;
@@ -85,7 +89,6 @@ import { getFileStreamSource } from "../documents/documents.service";
 import { liveDbJobDedupeKeys } from "../../lib/dbq/enqueue";
 import {
   extractPlaybookPdfStructure,
-  extractPlaybookWordStructure,
   type PlaybookWordStructure,
 } from "./playbooks.word";
 import {
@@ -1545,10 +1548,31 @@ export async function compilePlaybookImport(
 
     stage = enterImportStage("extracting_text");
     await updateImportAttempt(db, attemptId, { stage });
-    const structure =
-      fileType === "pdf"
-        ? await extractPlaybookPdfStructure(buffer)
-        : await extractPlaybookWordStructure(buffer);
+    let structure: PlaybookWordStructure;
+    if (fileType === "pdf") {
+      structure = await extractPlaybookPdfStructure(buffer);
+    } else {
+      try {
+        structure = await withBackgroundExtraction({}, (extract) =>
+          extract(
+            "playbookWordStructure",
+            buffer.buffer.slice(
+              buffer.byteOffset,
+              buffer.byteOffset + buffer.byteLength,
+            ) as ArrayBuffer,
+          ),
+        );
+      } catch (cause) {
+        if (cause instanceof ExtractionLimitError) {
+          throw new PlaybookRequestError(
+            "The Word playbook is too large or complex to import. Split it into smaller playbooks before importing.",
+            400,
+            { cause },
+          );
+        }
+        throw cause;
+      }
+    }
     if (!structure.text) {
       throw new PlaybookRequestError(
         "This PDF has no text layer, so its content cannot be read. It is most likely scanned and needs OCR before it can be imported.",
