@@ -566,9 +566,28 @@ function unavailableTool(
 const MAX_APPROVAL_ARGUMENT_CHARS = 200_000;
 
 /**
- * Decides whether a call runs now or waits for the user's approval: a write
- * tool on a connector whose "Ask for permission for write actions" setting is
- * on waits; everything else runs.
+ * Mutation risk and disclosure risk are separate: a read-only MCP tool may
+ * still transmit arbitrary model context in its arguments. Once tool output
+ * has entered the model's context, exact MCP arguments require review even
+ * when the connector or its annotations would otherwise allow an automatic
+ * call.
+ */
+function mcpCallRequiresApproval(
+    owner: ConnectorOwner,
+    connector: ConnectorRow,
+    tool: ToolCacheRow,
+) {
+    return (
+        owner.forceMcpArgumentApproval === true ||
+        (mcpToolRequiresWriteAccess(tool) &&
+            requiresWriteApproval(owner, connector.require_write_approval))
+    );
+}
+
+/**
+ * Decides whether a call runs now or waits for the user's approval. Write
+ * policy controls side effects; model-visible tool context independently
+ * requires review of the destination and exact MCP arguments.
  */
 export async function planMcpToolCall(
     owner: ConnectorOwner,
@@ -579,11 +598,7 @@ export async function planMcpToolCall(
     const resolved = await resolveCallableTool(owner, openaiToolName, db);
     if (!resolved) return { type: "result", ...unavailableTool(openaiToolName) };
     const { connector, tool } = resolved;
-    if (
-        !mcpToolRequiresWriteAccess(tool) ||
-        !requiresWriteApproval(owner, connector.require_write_approval)
-    )
-        return { type: "run" };
+    if (!mcpCallRequiresApproval(owner, connector, tool)) return { type: "run" };
     if (JSON.stringify(args).length > MAX_APPROVAL_ARGUMENT_CHARS) {
         return {
             type: "result",
@@ -778,9 +793,11 @@ async function callResolvedTool(
                         "This connector tool was changed, turned off, or set to read-only.",
                     );
                 if (
-                    mcpToolRequiresWriteAccess(current.tool) &&
-                    requiresWriteApproval(owner, current.connector.require_write_approval) &&
-                    !approvedFingerprint
+                    mcpCallRequiresApproval(
+                        owner,
+                        current.connector,
+                        current.tool,
+                    ) && !approvedFingerprint
                 )
                     throw new Error(
                         "This connector action requires approval in the assistant.",

@@ -376,9 +376,11 @@ export async function runToolCalls(
   options: {
     /**
      * The surface can pause for an approval and continue the same turn.
-     * Without it, a connector write that needs approval is refused.
+     * Without it, a connector action that needs approval is refused.
      */
     connectorApprovals?: boolean;
+    /** Tool output already visible to the model can influence MCP arguments. */
+    forceMcpArgumentApproval?: boolean;
     /**
      * The caller's authenticated email, for the per-document write check
      * edit_document runs (direct grants are keyed by email).
@@ -621,6 +623,8 @@ export async function runToolCalls(
         orgId: await teamOrgIdOf(db, options.orgId),
         // A sibling can read a skill while a connection is opening.
         get forceWriteApproval() { return skillStore?.sharedSkillUsed; },
+        forceMcpArgumentApproval:
+          options.forceMcpArgumentApproval === true,
       };
       const plan = await planConnectorToolCall(
         connectorOwner,
