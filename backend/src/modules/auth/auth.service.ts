@@ -7,10 +7,11 @@
 // handed in, and every function returns GoTrue's own `{ data, error }` shape
 // so the route keeps mapping failures exactly as it always has.
 //
-// Auth talks to Supabase GoTrue, not to the application database. First-run
-// setup uses the service-role client (`db: Db`) only for GoTrue's admin API.
-// The cookie/session primitives themselves stay in lib/authSession and
-// lib/authHandoff because middleware/auth depends on them.
+// Auth talks primarily to Supabase GoTrue. First-run setup uses the
+// service-role client (`db: Db`) for GoTrue's admin API, and anonymous mail
+// admission uses it for the shared database budget. The cookie/session
+// primitives themselves stay in lib/authSession and lib/authHandoff because
+// middleware/auth depends on them.
 
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
@@ -22,7 +23,10 @@ import {
 import type { Session, SupabaseClient, User } from "@supabase/supabase-js";
 import { consumeAuthHandoff, issueAuthHandoff } from "../../lib/authHandoff";
 import type { Db } from "../../lib/supabase";
-import { supabaseSessionConfiguration } from "../../lib/runtimeConfig";
+import {
+  authMailBudgetConfiguration,
+  supabaseSessionConfiguration,
+} from "../../lib/runtimeConfig";
 import { ssoConfiguration } from "../../lib/ssoConfig";
 
 // ---------------------------------------------------------------------------
@@ -44,6 +48,28 @@ export function authMailboxKey(value: unknown): string | null {
   const at = address.lastIndexOf("@");
   const mailbox = address.slice(0, at).replace(/\+.*$/, "") + address.slice(at);
   return createHash("sha256").update(mailbox).digest("hex");
+}
+
+export type AnonymousAuthMailKind = "signup" | "recovery";
+
+/**
+ * Atomically reserve one anonymous Auth mail attempt in the database-backed
+ * rolling-hour budget shared by every backend process. The provider call is
+ * made only after this returns true; an unavailable budget store therefore
+ * fails closed instead of exposing the provider's shared quota.
+ */
+export async function claimAnonymousAuthMailBudget(
+  db: Db,
+  kind: AnonymousAuthMailKind,
+): Promise<boolean> {
+  const limits = authMailBudgetConfiguration();
+  const { data, error } = await db.rpc("claim_anonymous_auth_mail_budget", {
+    target_kind: kind,
+    target_anonymous_hourly_limit: limits.anonymousMaxPerHour,
+    target_signup_hourly_limit: limits.signupMaxPerHour,
+  });
+  if (error) throw error;
+  return data === true;
 }
 
 /**

@@ -60,8 +60,12 @@ vi.mock("../../../lib/authSession", () => ({
 const adminApi = vi.hoisted(() => ({
   updateUserById: vi.fn(),
 }));
+const claimAuthMailBudget = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/supabase", () => ({
-  createServerSupabase: () => ({ auth: { admin: adminApi } }),
+  createServerSupabase: () => ({
+    auth: { admin: adminApi },
+    rpc: claimAuthMailBudget,
+  }),
 }));
 vi.mock("../../../lib/authHandoff", () => ({
   issueAuthHandoff,
@@ -115,6 +119,10 @@ describe("auth routes", () => {
       method.mockReset();
     }
     adminApi.updateUserById.mockReset();
+    claimAuthMailBudget.mockReset().mockResolvedValue({
+      data: true,
+      error: null,
+    });
   });
 
   it("rejects an auth mutation from an untrusted origin", async () => {
@@ -480,6 +488,30 @@ describe("auth routes", () => {
       detail: "Password must be at most 72 UTF-8 bytes. Accented characters and emoji can use more than one byte.",
     });
     expect(authClient.auth.updateUser).not.toHaveBeenCalled();
+  });
+
+  it("keeps signed-in email changes outside the anonymous mail budget", async () => {
+    authClient.auth.updateUser.mockResolvedValue({
+      data: {
+        user: {
+          ...user,
+          new_email: "new-lawyer@example.test",
+        },
+      },
+      error: null,
+    });
+
+    const response = await request(app)
+      .patch("/auth/email")
+      .set("Origin", origin)
+      .send({ email: "new-lawyer@example.test" });
+
+    expect(response.status).toBe(200);
+    expect(authClient.auth.updateUser).toHaveBeenCalledWith(
+      { email: "new-lawyer@example.test" },
+      { emailRedirectTo: expect.stringContaining("/auth/callback") },
+    );
+    expect(claimAuthMailBudget).not.toHaveBeenCalled();
   });
 
   it("refuses sign-up on a first-run deployment until email is configured", async () => {

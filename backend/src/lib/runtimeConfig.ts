@@ -26,6 +26,35 @@ function clamp(value: number, minimum: number, maximum: number): number {
   return Math.min(Math.max(value, minimum), maximum);
 }
 
+const MAX_AUTH_MAIL_BUDGET_PER_HOUR = 1_000_000;
+
+/**
+ * Instance-wide anonymous Auth mail reservations. The sign-up ceiling stays
+ * below the combined ceiling so password recovery retains capacity; the
+ * combined ceiling stays below Compose Auth's default 100/hour provider
+ * budget so signed-in email changes retain capacity too.
+ */
+export function authMailBudgetConfiguration(
+  env: NodeJS.ProcessEnv = process.env,
+): {
+  anonymousMaxPerHour: number;
+  signupMaxPerHour: number;
+} {
+  const anonymousMaxPerHour = clamp(
+    envInt("RATE_LIMIT_AUTH_MAIL_ANONYMOUS_MAX_PER_HOUR", 75, env),
+    1,
+    MAX_AUTH_MAIL_BUDGET_PER_HOUR,
+  );
+  return {
+    anonymousMaxPerHour,
+    signupMaxPerHour: clamp(
+      envInt("RATE_LIMIT_AUTH_MAIL_SIGNUP_MAX_PER_HOUR", 50, env),
+      1,
+      anonymousMaxPerHour,
+    ),
+  };
+}
+
 // The hourly session ceiling is passed straight into a PostgreSQL integer
 // argument, so an oversized override would turn every session create into a
 // numeric-overflow failure rather than a looser limit.

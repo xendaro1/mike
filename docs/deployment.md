@@ -1261,6 +1261,8 @@ Mike limits them like this:
 |---|---|---|
 | Sign-up and reset requests per client address | 10 per hour | `RATE_LIMIT_AUTH_EMAIL_MAX` |
 | Sign-up and reset mail to one mailbox, whatever the client | 5 per hour | `RATE_LIMIT_AUTH_MAIL_RECIPIENT_MAX_PER_HOUR` |
+| Sign-up mail across the instance | 50 per hour | `RATE_LIMIT_AUTH_MAIL_SIGNUP_MAX_PER_HOUR` |
+| Sign-up and reset mail across the instance | 75 per hour | `RATE_LIMIT_AUTH_MAIL_ANONYMOUS_MAX_PER_HOUR` |
 | Everything Auth sends, bundled Compose Auth | 100 per hour | `GOTRUE_RATE_LIMIT_EMAIL_SENT` (root `.env`) |
 
 On the bundled stack these cover all anonymous Auth mail, because the gateway
@@ -1276,28 +1278,32 @@ processed one, which also sets the reset flow's cookie. (The per-client limit
 answers `429`, which says nothing about any address.) A sign-up it refuses
 answers `429`. Sign-ups refused for any other reason (sign-up closed, an
 invalid or disposable address, or refused by Auth) mailed nobody and are not
-counted.
+counted against the mailbox limit.
+
+Before an otherwise valid sign-up or reset reaches Auth, the backend reserves
+one place in a database-backed rolling-hour budget. The database transaction
+serializes the count and insert, so changing a forwarding header, using another
+mailbox, or reaching another backend process does not open a new budget. The
+sign-up sub-limit leaves 25 of the default anonymous places for recovery. The
+combined anonymous limit leaves 25 of Auth's default 100 places for signed-in
+email changes. A reset for an unknown account still consumes a reservation:
+the backend deliberately cannot distinguish that address without reintroducing
+account enumeration. A provider refusal also keeps its conservative
+reservation because the backend cannot prove that no message was accepted.
 
 `GOTRUE_RATE_LIMIT_EMAIL_SENT` defaults to 100 an hour, where Auth's own
 default is 30. That leaves room for ordinary traffic, such as a team signing
-up together, and spending it through Mike takes more than three times as many
-client addresses as 30 would. In exchange, misuse can make Auth send up to
-100 messages an hour through your SMTP account (an address change counts
-once but mails both the old and the new address).
+up together, while anonymous traffic through Mike can reserve at most 75
+provider calls in any rolling hour (an address change counts once but mails
+both the old and the new address).
 Raise it if legitimate mail is refused (Auth then answers
 `over_email_send_rate_limit`); lower it if your SMTP plan allows less. Give
-it a plain number: Auth reads `N/duration` as a different kind of limit. No
-part of it is reserved for any kind of mail: sign-up, reset and signed-in
-email-change messages all draw on it.
+it a plain number: Auth reads `N/duration` as a different kind of limit. If
+you lower it, keep Mike's combined anonymous limit below it and the sign-up
+sub-limit below that, leaving the capacity your signed-in email changes need.
 
 Not covered yet:
 
-- Anonymous sign-up and reset requests through the backend, spread over
-  several client addresses and different mailboxes, can still use up the
-  whole budget, after which nobody receives sign-up, recovery or
-  email-change mail until the hour ends. Only the per-client and per-mailbox
-  limits above bound this. Keeping anonymous requests to a part of the
-  budget is deliberately left for a later change.
 - Anyone can use up one address's 5 messages for the hour, after which that
   address gets no sign-up or reset mail until the hour ends. Its owner can
   still sign in with a password, Google or SSO. Without this limit the same
@@ -1305,9 +1311,9 @@ Not covered yet:
   new ones.
 - Signed-in users changing their address are limited only by Auth, which
   sends one such message per account per minute at most.
-- Each backend process keeps its own per-client and per-mailbox counts, so
-  with several processes (or on serverless hosting such as Vercel or
-  Cloudflare, every instance) the limits apply per process.
+- Each backend process keeps its own per-client and per-mailbox counts. The
+  anonymous total and sign-up sub-limit are different: their reservations are
+  stored in the database and shared by every process using that database.
 
 On an existing Compose deployment, recreate `auth`, `gateway` and `backend`
 (the command above) to pick these up.
@@ -1316,11 +1322,12 @@ On an existing Compose deployment, recreate `auth`, `gateway` and `backend`
 **Authentication > Rate Limits**, "Rate limit for sending emails" is the same
 single budget; size it to your traffic (Supabase's built-in mail service
 allows only a few messages an hour, so set up your own SMTP for production).
-Mike's per-client and per-mailbox limits apply to its own sign-up and reset
-routes there too. The project's own `/auth/v1/recover`, `/auth/v1/otp` and
-`/auth/v1/resend` endpoints are outside them, covered only by the project's
-per-IP limits; with the project URL and the publishable key anyone can call
-them, which is another reason to keep that key on the server.
+Mike's per-client, per-mailbox and database-backed instance limits apply to
+its own sign-up and reset routes there too. The project's own
+`/auth/v1/recover`, `/auth/v1/otp` and `/auth/v1/resend` endpoints are outside
+them, covered only by the project's per-IP limits; with the project URL and
+the publishable key anyone can call them, which is another reason to keep that
+key on the server.
 
 ## Google authentication
 

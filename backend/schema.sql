@@ -386,6 +386,77 @@ create index if not exists idx_auth_handoff_tickets_expires
 
 alter table public.auth_handoff_tickets enable row level security;
 
+-- Anonymous sign-up and password-recovery mail share one provider quota with
+-- signed-in email changes. Each admitted provider call is reserved here so a
+-- rolling-hour ceiling applies across every backend process. A separate
+-- sign-up sub-cap leaves part of the anonymous ceiling for recovery.
+create table if not exists public.auth_mail_budget_claims (
+  id uuid primary key default gen_random_uuid(),
+  kind text not null check (kind in ('signup', 'recovery')),
+  claimed_at timestamptz not null default now()
+);
+
+create index if not exists auth_mail_budget_claims_claimed_at_idx
+  on public.auth_mail_budget_claims(claimed_at);
+
+alter table public.auth_mail_budget_claims enable row level security;
+revoke all on public.auth_mail_budget_claims
+  from public, anon, authenticated, service_role;
+
+create or replace function public.claim_anonymous_auth_mail_budget(
+  target_kind text,
+  target_anonymous_hourly_limit integer,
+  target_signup_hourly_limit integer
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  claim_time timestamptz;
+  anonymous_claims bigint;
+  signup_claims bigint;
+begin
+  if target_kind is null or target_kind not in ('signup', 'recovery') then
+    raise exception using errcode = '22023', message = 'invalid_auth_mail_budget_kind';
+  end if;
+  if target_anonymous_hourly_limit is null
+     or target_signup_hourly_limit is null
+     or target_anonymous_hourly_limit not between 1 and 1000000
+     or target_signup_hourly_limit not between 1 and target_anonymous_hourly_limit then
+    raise exception using errcode = '22023', message = 'invalid_auth_mail_budget_limit';
+  end if;
+
+  perform pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended('anonymous-auth-mail-budget', 0)
+  );
+  claim_time := pg_catalog.clock_timestamp();
+
+  delete from public.auth_mail_budget_claims
+  where claimed_at <= claim_time - interval '24 hours';
+
+  select count(*), count(*) filter (where kind = 'signup')
+    into anonymous_claims, signup_claims
+  from public.auth_mail_budget_claims
+  where claimed_at > claim_time - interval '1 hour';
+
+  if anonymous_claims >= target_anonymous_hourly_limit
+     or (target_kind = 'signup' and signup_claims >= target_signup_hourly_limit) then
+    return false;
+  end if;
+
+  insert into public.auth_mail_budget_claims (kind, claimed_at)
+  values (target_kind, claim_time);
+  return true;
+end;
+$$;
+
+revoke all on function public.claim_anonymous_auth_mail_budget(text, integer, integer)
+  from public, anon, authenticated;
+grant execute on function public.claim_anonymous_auth_mail_budget(text, integer, integer)
+  to service_role;
+
 -- ---------------------------------------------------------------------------
 -- Organizations / RBAC (multi-tenant)
 -- Defined before projects/documents/skills/tabular_reviews because those
@@ -7031,6 +7102,7 @@ revoke all on public.tabular_review_chat_messages from anon, authenticated;
 revoke all on public.user_api_keys from anon, authenticated;
 revoke all on public.org_api_keys from anon, authenticated;
 revoke all on public.auth_handoff_tickets from anon, authenticated;
+revoke all on public.auth_mail_budget_claims from anon, authenticated;
 revoke all on public.user_router_models from anon, authenticated;
 revoke all on public.org_router_models from anon, authenticated;
 revoke all on public.org_logos from anon, authenticated;
@@ -7262,6 +7334,9 @@ grant select, insert, update, delete
 grant usage, select
   on all sequences in schema public
   to service_role;
+
+-- Reservations are available only through the atomic security-definer RPC.
+revoke all on public.auth_mail_budget_claims from service_role;
 
 -- Migration date: 2026-09-14
 -- Document metadata and the durable cleanup intent commit together. This also
@@ -12953,5 +13028,6 @@ insert into public.schema_migrations (filename) values
   ('20261215_03_enable_rls_backend_only_tables.sql'),
   ('20261215_07_stored_credential_last_used.sql'),
   ('20261222_01_retain_audit_actor.sql'),
-  ('20261223_01_db_job_lease_heartbeat.sql')
+  ('20261223_01_db_job_lease_heartbeat.sql'),
+  ('20261225_01_anonymous_auth_mail_budget.sql')
 on conflict (filename) do nothing;
