@@ -177,6 +177,37 @@ export function publicationRpc(
       }
       return { data: count, error: null };
     }
+    if (name === "create_org_playbook") {
+      const member = (tables.org_members ?? []).some(
+        (row) => row.org_id === args.p_org_id && row.user_id === args.p_user_id,
+      );
+      const organization = (tables.organizations ?? []).some(
+        (row) =>
+          row.id === args.p_org_id &&
+          row.kind === "team" &&
+          !row.deleted_at,
+      );
+      if (!member || !organization) return { data: false, error: null };
+      if ((tables.playbooks ?? []).some((row) => row.id === args.p_id))
+        return { data: null, error: { code: "23505" } };
+      const payload = {
+        id: args.p_id,
+        user_id: args.p_user_id,
+        org_id: args.p_org_id,
+        visibility: args.p_visibility,
+        name: args.p_name,
+        description: args.p_description,
+        content_json: args.p_content_json,
+        source_filename: args.p_source_filename,
+        source_storage_key: args.p_source_storage_key,
+        import_model: args.p_import_model,
+        created_at: args.p_created_at,
+        updated_at: args.p_updated_at,
+      };
+      (tables.playbooks ??= []).push(payload);
+      writes.push({ table: "playbooks", op: "insert", payload });
+      return { data: true, error: null };
+    }
     if (name !== "publish_playbook_review") throw new Error(`Unexpected RPC: ${name}`);
     const run = tables.playbook_runs.find((row) => row.id === args.p_run_id && row.user_id === args.p_user_id);
     if (!run) return { data: { disposition: "missing" }, error: null };

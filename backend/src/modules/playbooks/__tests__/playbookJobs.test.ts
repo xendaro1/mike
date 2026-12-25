@@ -1,9 +1,16 @@
 import JSZip from "jszip";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { completeText, getUserApiKeys, recordAudit, storage } = vi.hoisted(() => ({
+const {
+  completeText,
+  getEffectiveApiKeys,
+  getUserApiKeys,
+  recordAudit,
+  storage,
+} = vi.hoisted(() => ({
   completeText: vi.fn(),
   recordAudit: vi.fn(),
+  getEffectiveApiKeys: vi.fn(),
   getUserApiKeys: vi.fn(),
   storage: {
     deleteFile: vi.fn(),
@@ -15,7 +22,10 @@ vi.mock("../../../lib/llm", async (original) => ({
   ...(await original<typeof import("../../../lib/llm")>()),
   completeText,
 }));
-vi.mock("../../../lib/providerCredentials/index", () => ({ getUserApiKeys }));
+vi.mock("../../../lib/providerCredentials/index", () => ({
+  getEffectiveApiKeys,
+  getUserApiKeys,
+}));
 vi.mock("../../../lib/audit", () => ({ recordAudit }));
 vi.mock("../../../lib/storage", async (original) => ({
   ...(await original<typeof import("../../../lib/storage")>()),
@@ -42,7 +52,7 @@ import {
   queuePlaybookImport,
   queuePlaybookReview,
 } from "../playbooks.jobs";
-import { database, type Row } from "./playbookTestDb";
+import { database, ORG, type Row } from "./playbookTestDb";
 
 const MODEL = "claude-opus-5";
 const STAGED_KEY =
@@ -129,6 +139,7 @@ const silent = () => new Date(Date.now() - 10 * 60_000).toISOString();
 
 beforeEach(() => {
   vi.clearAllMocks();
+  getEffectiveApiKeys.mockResolvedValue({ claude: "test-key" });
   getUserApiKeys.mockResolvedValue({ claude: "test-key" });
   completeText.mockResolvedValue(reviewed("Reviewed"));
   storage.deleteFile.mockResolvedValue(undefined);
@@ -685,6 +696,112 @@ describe("the playbook.import job", () => {
         }),
       }),
     ]);
+  });
+
+  it("stops before model use when the importer left the organization", async () => {
+    const { db, tables } = database([]);
+    tables.playbook_imports = [importRow({ org_id: ORG })];
+    storage.downloadFile.mockResolvedValue(await sourceDocx());
+
+    await handlePlaybookImport(
+      db,
+      job("playbook.import", { ...importPayload, orgId: ORG }),
+    );
+
+    expect(completeText).not.toHaveBeenCalled();
+    expect(storage.downloadFile).not.toHaveBeenCalled();
+    expect(storage.uploadFile).not.toHaveBeenCalled();
+    expect(tables.playbooks ?? []).toEqual([]);
+    expect(tables.playbook_imports[0]).toMatchObject({
+      status: "failed",
+      error: "Workspace not found.",
+    });
+  });
+
+  it("creates an organization playbook for a current member", async () => {
+    const member = { org_id: ORG, user_id: "owner", role: "member" };
+    const { db, tables } = database([], [member]);
+    tables.playbook_imports = [importRow({ org_id: ORG })];
+    storage.downloadFile.mockResolvedValue(await sourceDocx());
+    completeText.mockResolvedValue(compiled("Standards"));
+
+    await handlePlaybookImport(
+      db,
+      job("playbook.import", { ...importPayload, orgId: ORG }),
+    );
+
+    expect(tables.playbooks).toEqual([
+      expect.objectContaining({
+        id: "new-book",
+        user_id: "owner",
+        org_id: ORG,
+        visibility: "private",
+      }),
+    ]);
+    expect(tables.playbook_imports[0]).toMatchObject({
+      status: "completed",
+      playbook_id: "new-book",
+    });
+  });
+
+  it("refuses the atomic insert when membership is revoked during compilation", async () => {
+    const member = { org_id: ORG, user_id: "owner", role: "member" };
+    const { db, tables, writes } = database([], [member]);
+    tables.playbook_imports = [importRow({ org_id: ORG })];
+    storage.downloadFile.mockResolvedValue(await sourceDocx());
+    completeText.mockImplementation(async () => {
+      tables.org_members = [];
+      return compiled("Standards");
+    });
+
+    await handlePlaybookImport(
+      db,
+      job("playbook.import", { ...importPayload, orgId: ORG }),
+    );
+
+    expect(writes.some((write) => write.table === "playbooks" && write.op === "insert")).toBe(false);
+    expect(tables.playbooks ?? []).toEqual([]);
+    expect(tables.playbook_imports[0]).toMatchObject({
+      status: "failed",
+      error: "Workspace not found.",
+    });
+    expect(storage.deleteFile).toHaveBeenCalledWith(
+      "playbooks/owner/new-book/source-imp-1.docx",
+    );
+  });
+
+  it("removes a new playbook when membership is revoked before readback", async () => {
+    const member = { org_id: ORG, user_id: "owner", role: "member" };
+    const { db, tables, writes } = database([], [member]);
+    tables.playbook_imports = [importRow({ org_id: ORG })];
+    storage.downloadFile.mockResolvedValue(await sourceDocx());
+    completeText.mockResolvedValue(compiled("Standards"));
+    const rpc = db.rpc.bind(db);
+    db.rpc = (async (name: string, args: Record<string, unknown>) => {
+      const result = await rpc(name, args);
+      if (name === "create_org_playbook" && result.data === true)
+        tables.org_members = [];
+      return result;
+    }) as unknown as typeof db.rpc;
+
+    await handlePlaybookImport(
+      db,
+      job("playbook.import", { ...importPayload, orgId: ORG }),
+    );
+
+    expect(
+      writes
+        .filter((write) => write.table === "playbooks")
+        .map((write) => write.op),
+    ).toEqual(["insert", "delete"]);
+    expect(tables.playbooks).toEqual([]);
+    expect(storage.deleteFile).toHaveBeenCalledWith(
+      "playbooks/owner/new-book/source-imp-1.docx",
+    );
+    expect(tables.playbook_imports[0]).toMatchObject({
+      status: "failed",
+      error: "Playbook not found.",
+    });
   });
 });
 
