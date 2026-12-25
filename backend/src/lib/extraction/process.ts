@@ -3,15 +3,35 @@ import { EXTRACTION_OPS, type ExtractionOp } from "./ops";
 import { EXTRACTION_MAX_TEXT_BYTES, ExtractionLimitError, isAllocationFailure } from "./limits";
 import { extractionFailureToWire } from "./failure";
 
+function assertOutputWithinLimit(result: unknown): void {
+  const seen = new WeakSet<object>();
+  let bytes = 0;
+  const visit = (value: unknown): void => {
+    if (typeof value === "string") {
+      bytes += Buffer.byteLength(value);
+      if (bytes > EXTRACTION_MAX_TEXT_BYTES) {
+        throw new ExtractionLimitError("extraction output exceeds 16 MB");
+      }
+      return;
+    }
+    if (!value || typeof value !== "object" || seen.has(value)) return;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    for (const item of Object.values(value)) visit(item);
+  };
+  visit(result);
+}
+
 process.on("message", (request: { op: ExtractionOp; bytes: ArrayBuffer; fileType: string; maxExpandedBytes?: number }) => {
   void (async () => {
     try {
       const result = await EXTRACTION_OPS[request.op](request.bytes, request.fileType, request.maxExpandedBytes);
-      const text = typeof result === "string" ? result : result.text;
-      // Bound IPC output before it can allocate a large string in the parent.
-      if (Buffer.byteLength(text) > EXTRACTION_MAX_TEXT_BYTES) {
-        throw new ExtractionLimitError("extracted text exceeds 16 MB");
-      }
+      // Bound every string in structured output before IPC can allocate it in
+      // the parent; playbook structures intentionally repeat source text.
+      assertOutputWithinLimit(result);
       process.send?.({ ok: true, result });
     } catch (error) {
       const limited = error instanceof ExtractionLimitError || isAllocationFailure(error);

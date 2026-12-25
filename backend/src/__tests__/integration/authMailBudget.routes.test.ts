@@ -9,9 +9,9 @@
 // limiter stores.
 import type express from "express";
 import request from "supertest";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { auth } = vi.hoisted(() => {
+const { auth, budgetClaims, budgetRpc } = vi.hoisted(() => {
   process.env.FRONTEND_URL = "https://app.example.test";
   process.env.SUPABASE_URL = "http://supabase.test.local";
   process.env.SUPABASE_PUBLISHABLE_KEY = "test-publishable-key";
@@ -20,12 +20,22 @@ const { auth } = vi.hoisted(() => {
   process.env.RATE_LIMIT_GENERAL_MAX = "10000";
   process.env.RATE_LIMIT_AUTH_EMAIL_MAX = "10000";
   process.env.RATE_LIMIT_AUTH_MAIL_RECIPIENT_MAX_PER_HOUR = "2";
-  return { auth: { resetPasswordForEmail: vi.fn(), signUp: vi.fn() } };
+  process.env.RATE_LIMIT_AUTH_MAIL_ANONYMOUS_MAX_PER_HOUR = "10000";
+  process.env.RATE_LIMIT_AUTH_MAIL_SIGNUP_MAX_PER_HOUR = "10000";
+  return {
+    auth: { resetPasswordForEmail: vi.fn(), signUp: vi.fn() },
+    budgetClaims: [] as Array<"signup" | "recovery">,
+    budgetRpc: vi.fn(),
+  };
 });
 
 vi.mock("../../lib/authSession", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   createRequestSupabase: () => ({ auth }),
+}));
+
+vi.mock("../../lib/supabase", () => ({
+  createServerSupabase: () => ({ rpc: budgetRpc }),
 }));
 
 const origin = "https://app.example.test";
@@ -45,6 +55,29 @@ const reset = (email: unknown) => fromNewClient("/auth/password-reset").send({ e
 const signup = (email: string) => fromNewClient("/auth/signup").send({ email });
 
 beforeEach(async () => {
+  budgetClaims.length = 0;
+  budgetRpc.mockReset().mockImplementation(async (
+    name: string,
+    args: {
+      target_kind: "signup" | "recovery";
+      target_anonymous_hourly_limit: number;
+      target_signup_hourly_limit: number;
+    },
+  ) => {
+    if (name !== "claim_anonymous_auth_mail_budget") {
+      return { data: null, error: new Error(`Unexpected RPC: ${name}`) };
+    }
+    const signupClaims = budgetClaims.filter((kind) => kind === "signup").length;
+    if (
+      budgetClaims.length >= args.target_anonymous_hourly_limit ||
+      (args.target_kind === "signup" &&
+        signupClaims >= args.target_signup_hourly_limit)
+    ) {
+      return { data: false, error: null };
+    }
+    budgetClaims.push(args.target_kind);
+    return { data: true, error: null };
+  });
   vi.resetModules();
   ({ app } = await import("../../app.js"));
   auth.resetPasswordForEmail.mockReset().mockResolvedValue({ data: {}, error: null });
@@ -54,7 +87,54 @@ beforeEach(async () => {
   }));
 });
 
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
 describe("anonymous authentication mail", () => {
+  it("shares one reserved budget across spoofed addresses and preserves recovery capacity", async () => {
+    vi.stubEnv("RATE_LIMIT_AUTH_MAIL_ANONYMOUS_MAX_PER_HOUR", "3");
+    vi.stubEnv("RATE_LIMIT_AUTH_MAIL_SIGNUP_MAX_PER_HOUR", "2");
+
+    expect((await signup("first@example.test")).status).toBe(201);
+    expect((await signup("second@example.test")).status).toBe(201);
+
+    const refusedSignup = await signup("third@example.test");
+    expect(refusedSignup.status).toBe(429);
+    expect(refusedSignup.body.code).toBe("rate_limited");
+
+    // The sign-up sub-cap leaves the final anonymous reservation for recovery.
+    expect((await reset("member@example.test")).status).toBe(204);
+    // Exhaustion remains indistinguishable from an accepted reset request.
+    expect((await reset("other-member@example.test")).status).toBe(204);
+
+    expect(auth.signUp).toHaveBeenCalledTimes(2);
+    expect(auth.resetPasswordForEmail).toHaveBeenCalledTimes(1);
+    expect(budgetClaims).toEqual(["signup", "signup", "recovery"]);
+    expect(budgetRpc).toHaveBeenCalledWith(
+      "claim_anonymous_auth_mail_budget",
+      {
+        target_kind: "signup",
+        target_anonymous_hourly_limit: 3,
+        target_signup_hourly_limit: 2,
+      },
+    );
+  });
+
+  it("fails closed without changing password-reset response semantics", async () => {
+    budgetRpc.mockResolvedValue({
+      data: null,
+      error: new Error("budget database unavailable"),
+    });
+
+    expect((await signup("new@example.test")).status).toBe(500);
+    const recovery = await reset("member@example.test");
+    expect(recovery.status).toBe(204);
+    expect(recovery.text).toBe("");
+    expect(auth.signUp).not.toHaveBeenCalled();
+    expect(auth.resetPasswordForEmail).not.toHaveBeenCalled();
+  });
+
   it("mails one address only a few times an hour, whatever the client", async () => {
     const responses = [];
     for (const email of [

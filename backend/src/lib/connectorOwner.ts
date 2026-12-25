@@ -13,6 +13,8 @@ export type ConnectorOwner = {
     orgId: string | null;
     /** Set by the server for a turn using someone else's skill. */
     readonly forceWriteApproval?: boolean;
+    /** Set when model-visible tool output may have influenced MCP arguments. */
+    readonly forceMcpArgumentApproval?: boolean;
 };
 
 /** The same rule at planning and immediately before the external write. */

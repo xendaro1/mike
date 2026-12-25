@@ -32,6 +32,10 @@ export type {
 } from "./playbooks.types";
 import crypto from "node:crypto";
 import { AppError } from "../../lib/appError";
+import {
+  ExtractionLimitError,
+  withBackgroundExtraction,
+} from "../../lib/extraction/isolated";
 import { safeError } from "../../lib/safeError";
 const { jsonrepair } = require("jsonrepair") as {
   jsonrepair: (text: string) => string;
@@ -40,6 +44,7 @@ import { z } from "zod";
 import {
   ensureDocAccess,
   getOrgRole,
+  getOrgRoleOrThrow,
   parseContentVisibility,
   type OrgRole,
 } from "../../lib/access";
@@ -85,7 +90,6 @@ import { getFileStreamSource } from "../documents/documents.service";
 import { liveDbJobDedupeKeys } from "../../lib/dbq/enqueue";
 import {
   extractPlaybookPdfStructure,
-  extractPlaybookWordStructure,
   type PlaybookWordStructure,
 } from "./playbooks.word";
 import {
@@ -1499,6 +1503,8 @@ export async function compilePlaybookImport(
   const compilationTimeoutMs = playbookCompilationTimeoutMs();
   let stage: PlaybookImportStage = enterImportStage("validating_file");
   let uploadedStorageKey: string | null = null;
+  let savedNewPlaybook: { id: string; storageKey: string } | null = null;
+  let completionSettled = false;
   let attemptDeleted = false;
   const stopHeartbeat = keepPlaybookWorkAttended(
     db,
@@ -1524,12 +1530,26 @@ export async function compilePlaybookImport(
       throw new PlaybookWorkStoppedError();
   };
   try {
-    const buffer = typeof file === "function" ? await file() : file;
     const fileType = playbookImportFileType(work.filename);
     if (!fileType)
       throw new PlaybookRequestError(
         "Playbook import requires a .docx or .pdf file.",
       );
+    if (
+      work.orgId &&
+      !(await getOrgRoleOrThrow(userId, work.orgId, db))
+    ) {
+      if (!work.replacePlaybookId)
+        await removeImportedPlaybook(
+          db,
+          work.newPlaybookId,
+          userId,
+          `playbooks/${userId}/${work.newPlaybookId}/source-${attemptId}.${fileType}`,
+          attemptId,
+        );
+      throw new PlaybookRequestError("Workspace not found.", 404);
+    }
+    const buffer = typeof file === "function" ? await file() : file;
     stage = enterImportStage("checking_model");
     // Checked again rather than trusted from the request: access to the
     // target, or the key for the model, can be lost while a job waits.
@@ -1545,10 +1565,31 @@ export async function compilePlaybookImport(
 
     stage = enterImportStage("extracting_text");
     await updateImportAttempt(db, attemptId, { stage });
-    const structure =
-      fileType === "pdf"
-        ? await extractPlaybookPdfStructure(buffer)
-        : await extractPlaybookWordStructure(buffer);
+    let structure: PlaybookWordStructure;
+    if (fileType === "pdf") {
+      structure = await extractPlaybookPdfStructure(buffer);
+    } else {
+      try {
+        structure = await withBackgroundExtraction({}, (extract) =>
+          extract(
+            "playbookWordStructure",
+            buffer.buffer.slice(
+              buffer.byteOffset,
+              buffer.byteOffset + buffer.byteLength,
+            ) as ArrayBuffer,
+          ),
+        );
+      } catch (cause) {
+        if (cause instanceof ExtractionLimitError) {
+          throw new PlaybookRequestError(
+            "The Word playbook is too large or complex to import. Split it into smaller playbooks before importing.",
+            400,
+            { cause },
+          );
+        }
+        throw cause;
+      }
+    }
     if (!structure.text) {
       throw new PlaybookRequestError(
         "This PDF has no text layer, so its content cannot be read. It is most likely scanned and needs OCR before it can be imported.",
@@ -1643,7 +1684,7 @@ export async function compilePlaybookImport(
           import_model: model,
           updated_at: new Date().toISOString(),
         })
-      : await db.from("playbooks").insert({
+      : await insertNewPlaybook(db, {
           id,
           user_id: userId,
           name: content.name,
@@ -1680,6 +1721,7 @@ export async function compilePlaybookImport(
         PLAYBOOK_EDITED_DURING_REPLACEMENT_ERROR,
         409,
       );
+    if (!replacing) savedNewPlaybook = { id, storageKey };
     uploadedStorageKey = null;
     // The row now points at the new object, so the superseded one is safe to
     // remove. Losing this cleanup must not fail the import.
@@ -1688,6 +1730,12 @@ export async function compilePlaybookImport(
         stage: "import.cleanup",
         ids: { import_id: attemptId, playbook_id: id },
       });
+
+    // Read through the normal access boundary before making the attempt
+    // final. If membership was revoked after the atomic insert, the catch
+    // path removes this import's new row (and its source through the storage
+    // cleanup trigger) rather than leaving an inaccessible playbook behind.
+    const playbook = await getPlaybook(userId, id, db, work.userEmail);
 
     stage = enterImportStage("completed");
     // Not swallowed: an attempt left running after its playbook was saved
@@ -1704,15 +1752,25 @@ export async function compilePlaybookImport(
     // (its source file with it, through the storage trigger). A replacement
     // keeps the playbook, which existed before.
     if (!recorded && !replacing && !(await importAttemptExists(db, attemptId))) {
-      const { error: undoError } = await db.from("playbooks").delete().eq("id", id).eq("user_id", userId);
-      if (undoError) throw undoError;
+      await removeImportedPlaybook(db, id, userId, storageKey, attemptId);
+      savedNewPlaybook = null;
       throw new PlaybookWorkStoppedError();
     }
-    const playbook = await getPlaybook(userId, id, db, work.userEmail);
+    completionSettled = true;
     // Only the claim whose write landed records the import in the audit log.
     if (recorded) await recordPlaybookImportAudit(db, work, { playbook });
     return playbook;
   } catch (error) {
+    if (savedNewPlaybook && !completionSettled) {
+      await removeImportedPlaybook(
+        db,
+        savedNewPlaybook.id,
+        userId,
+        savedNewPlaybook.storageKey,
+        attemptId,
+      );
+      savedNewPlaybook = null;
+    }
     if (uploadedStorageKey)
       await removePlaybookObjects([uploadedStorageKey], {
         stage: "import.cleanup",
@@ -1726,6 +1784,70 @@ export async function compilePlaybookImport(
   } finally {
     stopHeartbeat();
   }
+}
+
+async function removeImportedPlaybook(
+  db: Db,
+  id: string,
+  userId: string,
+  storageKey: string,
+  attemptId: string,
+): Promise<void> {
+  const { error } = await db
+    .from("playbooks")
+    .delete()
+    .eq("id", id)
+    .eq("user_id", userId)
+    .eq("source_storage_key", storageKey);
+  if (error) throw error;
+  // The row trigger also queues a durable retry. Attempt the object now so a
+  // failed import normally records no surviving row or source object.
+  await removePlaybookObjects([storageKey], {
+    stage: "import.cleanup",
+    ids: { import_id: attemptId, playbook_id: id },
+  });
+}
+
+/**
+ * Personal creations retain their existing direct insert. Organization
+ * creations use one database transaction that locks current membership
+ * through the insert, because the service-role client itself bypasses RLS.
+ */
+async function insertNewPlaybook(
+  db: Db,
+  values: {
+    id: string;
+    user_id: string;
+    name: string;
+    description: string;
+    content_json: PlaybookContent;
+    org_id: string | null;
+    visibility?: "private" | "organization";
+    source_filename: string | null;
+    source_storage_key: string | null;
+    import_model: string | null;
+    created_at: string;
+    updated_at: string;
+  },
+) {
+  if (!values.org_id) return db.from("playbooks").insert(values);
+  const { data, error } = await db.rpc("create_org_playbook", {
+    p_id: values.id,
+    p_user_id: values.user_id,
+    p_org_id: values.org_id,
+    p_name: values.name,
+    p_description: values.description,
+    p_content_json: values.content_json,
+    p_visibility: values.visibility ?? "private",
+    p_source_filename: values.source_filename,
+    p_source_storage_key: values.source_storage_key,
+    p_import_model: values.import_model,
+    p_created_at: values.created_at,
+    p_updated_at: values.updated_at,
+  });
+  if (!error && data !== true)
+    throw new PlaybookRequestError("Workspace not found.", 404);
+  return { data: null, error };
 }
 
 /**
@@ -1841,14 +1963,15 @@ export async function createPlaybook(
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   const content = blankPlaybookContent(name, details.data);
-  const { error } = await db.from("playbooks").insert({
+  const { error } = await insertNewPlaybook(db, {
     id,
     user_id: userId,
     name: content.name,
     description: content.description,
     content_json: content,
     org_id: orgId,
-    // Absent keeps the column's default: private.
+    // Absent keeps the direct insert's default and tells the organization
+    // RPC to use private.
     ...(visibility.visibility ? { visibility: visibility.visibility } : {}),
     source_filename: null,
     source_storage_key: null,
