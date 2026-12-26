@@ -289,6 +289,12 @@ export async function saveLocalWordMessage(args: {
     const now = new Date().toISOString();
     const existing = (await requestResult(chats.get(args.chatId))) as
       LocalChatRow | undefined;
+    if (!existing && args.message.role === "assistant") {
+      // The question that starts a chat is saved before its answer, so this
+      // chat was deleted while the answer ran. Saving would bring it back.
+      transaction.abort();
+      return;
+    }
     const existingMessage = (await requestResult(messages.get(messageId))) as
       LocalMessageRow | undefined;
     if (existingMessage && existingMessage.chat_id !== args.chatId) {
@@ -616,8 +622,7 @@ export async function clearLocalWordChats(ownerId: string): Promise<void> {
     const allChats = (await requestResult(chats.getAll())) as LocalChatRow[];
     const allEdits = (await requestResult(edits.getAll())) as LocalEditRow[];
     const ownedChats = allChats.filter((chat) => chat.owner_id === ownerId);
-    // One key read per chat, issued together, then a single pass over the
-    // edits against a Set (was: per chat, every edit x every message id).
+    // One key read per chat, issued together.
     const messageKeysByChat = await Promise.all(
       ownedChats.map(
         (chat) =>
@@ -626,17 +631,13 @@ export async function clearLocalWordChats(ownerId: string): Promise<void> {
           ) as Promise<IDBValidKey[]>,
       ),
     );
-    const ownedMessageIds = new Set<string>();
     for (const keys of messageKeysByChat) {
-      for (const messageId of keys) {
-        messages.delete(messageId);
-        ownedMessageIds.add(String(messageId));
-      }
+      for (const messageId of keys) messages.delete(messageId);
     }
+    // Every edit of the account, not only those of a saved message: a running
+    // answer stores its edits before the message they belong to.
     for (const edit of allEdits) {
-      if (edit.owner_id === ownerId && ownedMessageIds.has(edit.messageId)) {
-        edits.delete(edit.id);
-      }
+      if (edit.owner_id === ownerId) edits.delete(edit.id);
     }
     for (const chat of ownedChats) chats.delete(chat.id);
 

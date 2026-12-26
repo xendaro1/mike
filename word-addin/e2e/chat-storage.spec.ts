@@ -516,7 +516,30 @@ async function expectSavedAnswer(page: import("@playwright/test").Page, chatId: 
   }), { chatId, content })).toBe(true);
 }
 
-async function sendLocally(addin: { gotoTaskpane(opts: object): Promise<void>; expectAuthedShell(): Promise<void> }, page: import("@playwright/test").Page, prompt: string, documentText: string) {
+/** Rows left on the device: [chats, messages, edits]. */
+async function countLocalRows(page: import("@playwright/test").Page) {
+  return page.evaluate(() => new Promise<number[]>((resolve) => {
+    const open = indexedDB.open("mike-word-addin");
+    open.onsuccess = () => {
+      const stores = ["word-chats", "word-chat-messages", "word-document-edits"];
+      const transaction = open.result.transaction(stores);
+      Promise.all(stores.map((store) => new Promise<number>((done) => {
+        const request = transaction.objectStore(store).count();
+        request.onsuccess = () => done(request.result);
+      }))).then((counts) => { open.result.close(); resolve(counts); });
+    };
+  }));
+}
+
+async function deleteDeviceChats(page: import("@playwright/test").Page) {
+  await page.getByRole("button", { name: "Open menu" }).click();
+  await page.getByRole("menuitem", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await page.getByRole("button", { name: "Delete chats" }).click();
+  await expect(page.getByRole("button", { name: "Delete chats" })).toHaveCount(0);
+}
+
+async function sendLocally(addin: { gotoTaskpane(opts: object): Promise<void>; expectAuthedShell(): Promise<void> }, page: import("@playwright/test").Page, prompt: string, documentText: string, { settled = true } = {}) {
   await addin.gotoTaskpane({ token: TOKEN, documentText });
   await addin.expectAuthedShell();
   await page.getByRole("button", { name: "Open menu" }).click();
@@ -526,7 +549,7 @@ async function sendLocally(addin: { gotoTaskpane(opts: object): Promise<void>; e
   await page.getByRole("menuitem", { name: "Assistant" }).click();
   await page.getByPlaceholder("How can I help?").fill(prompt);
   await page.getByRole("button", { name: "Send" }).click();
-  await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
+  if (settled) await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
 }
 
 test("opening a device-only chat reads only that chat's edits", async ({ addin, page }) => {
@@ -559,22 +582,65 @@ test("opening a device-only chat reads only that chat's edits", async ({ addin, 
   expect(await idbReads(page, "word-document-edits") - before).toBe(1);
 
   // Deleting device-only chats still removes every chat, message and edit.
+  await deleteDeviceChats(page);
+  expect(await countLocalRows(page)).toEqual([0, 0, 0]);
+});
+
+test("deleting device-only chats closes the open chat, and the next message starts a new one", async ({ addin, page }) => {
+  await addin.mockChatStream(["Noted."]);
+  await sendLocally(addin, page, "Start the thread", "The Supplier shall deliver the goods.");
+  await expect(page.getByText("Noted.", { exact: true })).toBeVisible();
+  const deleted = await firstLocalChat(page);
+  await expectSavedAnswer(page, deleted.id, "Noted.");
+
+  await deleteDeviceChats(page);
   await page.getByRole("button", { name: "Open menu" }).click();
-  await page.getByRole("menuitem", { name: "Settings" }).click();
-  await page.getByRole("button", { name: "Delete", exact: true }).click();
-  await page.getByRole("button", { name: "Delete chats" }).click();
-  await expect(page.getByRole("button", { name: "Delete chats" })).toHaveCount(0);
-  expect(await page.evaluate(() => new Promise<number[]>((resolve) => {
-    const open = indexedDB.open("mike-word-addin");
-    open.onsuccess = () => {
-      const stores = ["word-chats", "word-chat-messages", "word-document-edits"];
-      const transaction = open.result.transaction(stores);
-      Promise.all(stores.map((store) => new Promise<number>((done) => {
-        const request = transaction.objectStore(store).count();
-        request.onsuccess = () => done(request.result);
-      }))).then((counts) => { open.result.close(); resolve(counts); });
+  await page.getByRole("menuitem", { name: "Assistant" }).click();
+  await expect(page.getByPlaceholder("How can I help?")).toBeVisible();
+  await expect(page.getByText("Start the thread", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Noted.", { exact: true })).toHaveCount(0);
+
+  const requestPromise = page.waitForRequest("**/word-chat");
+  await page.getByPlaceholder("How can I help?").fill("Ask something else");
+  await page.getByRole("button", { name: "Send" }).click();
+  const payload = (await requestPromise).postDataJSON();
+  expect(payload.messages.map((message: { content: string }) => message.content)).toEqual(["Ask something else"]);
+  expect(payload.chat_id).not.toBe(deleted.id);
+  await expect(page.getByText("Noted.", { exact: true })).toBeVisible();
+  expect((await firstLocalChat(page)).id).toBe(payload.chat_id);
+  expect((await countLocalRows(page))[0]).toBe(1);
+});
+
+test("a turn still running when device-only chats are deleted does not bring its chat back", async ({ addin, page }) => {
+  // An answer that starts, proposes an edit, and then stays open.
+  const answer = `Working on it. ${wordEdits(replacementEdit("Suplier", "Supplier", "Correct the party name."))}`;
+  await page.addInitScript((text) => {
+    const realFetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (!url.endsWith("/word-chat") || init?.method !== "POST") return realFetch(input, init);
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: "content_delta", text })}\n\n`));
+          init.signal?.addEventListener("abort", () => {
+            (window as unknown as { turnAborted: boolean }).turnAborted = true;
+            controller.error(new DOMException("Aborted", "AbortError"));
+          });
+        },
+      });
+      return Promise.resolve(new Response(body, { headers: { "Content-Type": "text/event-stream" } }));
     };
-  }))).toEqual([0, 0, 0]);
+  }, answer);
+  await sendLocally(addin, page, "Correct the typo", "The Suplier shall deliver the goods.", { settled: false });
+  await expect(page.getByRole("button", { name: "Apply", exact: true })).toBeVisible();
+  await expect.poll(() => countLocalRows(page)).toEqual([1, 1, 1]);
+
+  await deleteDeviceChats(page);
+
+  await expect.poll(() => page.evaluate(() => (window as unknown as { turnAborted?: boolean }).turnAborted)).toBe(true);
+  // The interrupted turn saves what it had after the abort; give it time to.
+  await page.waitForTimeout(500);
+  expect(await countLocalRows(page)).toEqual([0, 0, 0]);
 });
 
 const SEEDED_TURNS = 20;

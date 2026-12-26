@@ -1,3 +1,13 @@
+/** `current` with `incoming` added, each id once, the incoming row winning. */
+export function mergeById<T extends { id: string }>(
+  current: T[],
+  incoming: T[],
+): T[] {
+  const merged = new Map(current.map((item) => [item.id, item]));
+  incoming.forEach((item) => merged.set(item.id, item));
+  return [...merged.values()];
+}
+
 interface FolderNode<D> {
   id: string;
   direct: readonly D[];
