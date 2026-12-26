@@ -600,6 +600,10 @@ document storage outside that directory. The launcher denies network socket
 creation. Standalone installations using `SOFFICE_BINARY_PATH` do not get
 the image's Linux policy.
 
+"Export everything" and the ZIP of a large document selection are built in the
+server's temporary directory too (`TMPDIR`) before they are uploaded. Keep at
+least 2 GB free there for each export that is built at the same time.
+
 Run the smoke test from the repository root on the target runtime before
 rolling out a new image. It exercises all three conversion paths with
 synthetic input, and checks that files a presentation links to stay out of
