@@ -8,7 +8,6 @@ import {
   MfaVerificationPopup,
   needsMfaVerification,
 } from "@/app/components/popups/MfaVerificationPopup";
-import { WarningPopup } from "@/app/components/popups/WarningPopup";
 import { SettingsHeading } from "@/app/components/settings/SettingsHeading";
 import { SettingsRow } from "@/app/components/settings/SettingsRow";
 import {
@@ -27,6 +26,9 @@ import {
   type OrgMemberDataPolicy,
 } from "@/app/lib/mikeApi";
 import { isOrgOwner } from "@/app/lib/permissions";
+import { notifyPlaybookRunsChanged } from "@/app/lib/playbookRunActivity";
+import { notifyProjectsChanged } from "@/app/lib/projectChanges";
+import { notifyTabularReviewsChanged } from "@/app/lib/tabularReviewChanges";
 import { notifyError } from "@/app/lib/userFacingError";
 import { GlassCardUI, PillButtonUI, ToggleSwitchUI } from "@mike/ui";
 import {
@@ -45,6 +47,8 @@ const DELETE_ROWS: {
   description: string;
   title: string;
   message: string;
+  /** Imperative, lower case: "Couldn't delete the organization's chats". */
+  failure: string;
 }[] = [
   {
     kind: "chats",
@@ -54,6 +58,7 @@ const DELETE_ROWS: {
     title: "Delete all organization chats?",
     message:
       "This will permanently delete assistant, project and tabular review chat history across the organization, for every member. Consider exporting anything you need to keep first. This action cannot be undone.",
+    failure: "delete the organization's chats",
   },
   {
     kind: "projects",
@@ -63,6 +68,7 @@ const DELETE_ROWS: {
     title: "Delete all organization projects?",
     message:
       "This will permanently delete every project in the organization, including their documents, chats, and tabular reviews, for every member. Consider exporting anything you need to keep first. This action cannot be undone.",
+    failure: "delete the organization's projects",
   },
   {
     kind: "library",
@@ -72,6 +78,7 @@ const DELETE_ROWS: {
     title: "Delete the organization's library?",
     message:
       "This will permanently delete every file and template in the organization's library, with their folders and version history, for every member. Documents in projects and skills are not affected. Consider exporting anything you need to keep first. This action cannot be undone.",
+    failure: "delete the organization's library",
   },
   {
     kind: "tabular-reviews",
@@ -81,6 +88,7 @@ const DELETE_ROWS: {
     title: "Delete all organization tabular reviews?",
     message:
       "This will permanently delete every tabular review in the organization, including their cells and review chats, for every member. Consider exporting anything you need to keep first. This action cannot be undone.",
+    failure: "delete the organization's tabular reviews",
   },
   {
     kind: "playbooks",
@@ -90,6 +98,7 @@ const DELETE_ROWS: {
     title: "Delete all organization playbooks?",
     message:
       "This will permanently delete every playbook in the organization, public and private, including their review history and reference documents, for every member. Consider exporting anything you need to keep first. This action cannot be undone.",
+    failure: "delete the organization's playbooks",
   },
   {
     kind: "skills",
@@ -99,6 +108,7 @@ const DELETE_ROWS: {
     title: "Delete all organization skills?",
     message:
       "This will permanently delete every skill in the organization, including their assets and the quick actions that use them, for every member. Consider exporting anything you need to keep first. This action cannot be undone.",
+    failure: "delete the organization's skills",
   },
   {
     kind: "memories",
@@ -108,8 +118,16 @@ const DELETE_ROWS: {
     title: "Delete all organization memory?",
     message:
       "This permanently deletes the memory of every project in the organization. Memory remains enabled and can be rebuilt from future conversations. This action cannot be undone.",
+    failure: "delete the organization's memory",
   },
 ];
+
+/** The deletions after which the open chat may be gone. */
+const CLEARS_CHATS = new Set<OrgDataKind>(["chats", "projects"]);
+/** The deletions after which an open list of tabular reviews may be stale. */
+const CLEARS_REVIEWS = new Set<OrgDataKind>(["tabular-reviews", "projects"]);
+/** The deletions after which the sidebar may list playbook reviews that are gone. */
+const CLEARS_PLAYBOOK_RUNS = new Set<OrgDataKind>(["playbooks"]);
 
 const POLICY_ROWS: {
   key: keyof OrgMemberDataPolicy;
@@ -216,7 +234,6 @@ export function OrganizationPrivacyData() {
   const [pendingKind, setPendingKind] = useState<OrgDataKind | null>(null);
   const [deletingKind, setDeletingKind] = useState<OrgDataKind | null>(null);
   const [mfaKind, setMfaKind] = useState<OrgDataKind | null>(null);
-  const [warningMessage, setWarningMessage] = useState<string | null>(null);
 
   if (org && !isOrgOwner(org.role))
     return (
@@ -245,11 +262,13 @@ export function OrganizationPrivacyData() {
         return;
       }
       await deleteOrgData(orgId, kind);
-      if (kind === "chats" || kind === "projects") {
+      if (CLEARS_CHATS.has(kind)) {
         // The chat this tab had open may be one of those just deleted.
         setCurrentChatId(null);
         await loadChats();
       }
+      if (CLEARS_REVIEWS.has(kind)) notifyTabularReviewsChanged();
+      if (CLEARS_PLAYBOOK_RUNS.has(kind)) notifyPlaybookRunsChanged();
       setPendingKind(null);
     } catch (error) {
       setPendingKind(null);
@@ -257,7 +276,23 @@ export function OrganizationPrivacyData() {
         setMfaKind(kind);
         return;
       }
-      setWarningMessage("Failed to delete data. Please try again.");
+      // The server deletes in batches, so some of it may be gone already:
+      // reload what may have changed, so no list shows what is not there.
+      if (CLEARS_CHATS.has(kind)) {
+        setCurrentChatId(null);
+        void loadChats();
+      }
+      if (CLEARS_REVIEWS.has(kind)) notifyTabularReviewsChanged();
+      if (CLEARS_PLAYBOOK_RUNS.has(kind)) notifyPlaybookRunsChanged();
+      if (kind === "projects") notifyProjectsChanged();
+      const row = DELETE_ROWS.find((candidate) => candidate.kind === kind);
+      notifyError(error, {
+        action: row?.failure ?? "delete the organization's data",
+        // Re-open the confirmation rather than deleting again from the
+        // notice: this erases every member's data permanently, so it is
+        // always the dialog that starts it.
+        onRetry: () => setPendingKind(kind),
+      });
     } finally {
       setDeletingKind(null);
     }
@@ -355,12 +390,6 @@ export function OrganizationPrivacyData() {
         }}
         title="Two-factor verification required"
         message="This action is sensitive. Enter a code from your authenticator app to continue."
-      />
-      <WarningPopup
-        open={!!warningMessage}
-        title="Action failed"
-        message={warningMessage}
-        onClose={() => setWarningMessage(null)}
       />
     </div>
   );

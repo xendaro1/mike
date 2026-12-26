@@ -6,6 +6,7 @@ import {
     type HTMLAttributes,
     type ReactElement,
     type ReactNode,
+    type RefObject,
 } from "react";
 import { Loader2, Search } from "lucide-react";
 import {
@@ -15,6 +16,7 @@ import {
     DropdownItem,
     DropdownTrigger,
 } from "./dropdown";
+import { isAtListEnd, useLoadWhileSearching } from "./useLoadWhileSearching";
 
 /** One chat in the history menu. */
 export type ChatHistoryDropdownItemUI = {
@@ -58,15 +60,27 @@ export interface ChatHistoryDropdownUIProps {
 
     loading?: boolean;
     loadingLabel?: string;
-    /** The list could not be loaded. Replaces the rows. */
+    /**
+     * The list, or its next page, could not be loaded. Shown after the rows
+     * there are, which stay usable, or in their place when there are none.
+     */
     error?: string | null;
     onRetry?: () => void;
     /** A failure that leaves the rows usable, e.g. one chat failed to open. */
     notice?: string | null;
-    /** Shown when there are no rows: nothing saved, or nothing matches. */
+    /**
+     * Shown when there are no rows: nothing saved, or nothing matches. A
+     * search with pages left to load says that it is still looking instead.
+     */
     emptyLabel: string;
 
-    /** Called as the list is scrolled to its end, to load the next page. */
+    /**
+     * Loads the next page. Called as the list is scrolled to its end, and
+     * during a search whenever the matches so far do not fill the list, so
+     * pass it only while there is a page left. A page that fails has to be
+     * reported through `error`: nothing asks again until it clears, which is
+     * what `onRetry` is for.
+     */
     onReachEnd?: () => void;
     loadingMore?: boolean;
     /** A closing line under the rows, e.g. that every chat is loaded. */
@@ -89,7 +103,18 @@ export interface ChatHistoryDropdownUIProps {
 }
 
 const STATUS_TEXT_CLASS = "px-2 py-1.5 text-xs text-gray-400";
-const END_THRESHOLD_PX = 24;
+
+/** Runs the search's paging from inside the menu, where its list exists. */
+function LoadWhileSearching({
+    listRef,
+    loadMore,
+}: {
+    listRef: RefObject<HTMLElement | null>;
+    loadMore: (() => void) | undefined;
+}): null {
+    useLoadWhileSearching(listRef, loadMore);
+    return null;
+}
 
 /**
  * The chat history menu: a search field over a scrolling list of chats, with
@@ -126,6 +151,25 @@ export function ChatHistoryDropdownUI({
 }: ChatHistoryDropdownUIProps): ReactElement {
     const searchInputRef = useRef<HTMLInputElement>(null);
     const listRef = useRef<HTMLDivElement>(null);
+    // The rows are only the matches among the loaded pages.
+    const searchingFurther = query.trim() !== "" && onReachEnd !== undefined;
+
+    const failure = error ? (
+        <div className="flex flex-col items-start gap-1 px-2 py-1.5">
+            <p role="alert" className="text-xs text-red-600">
+                {error}
+            </p>
+            {onRetry && (
+                <button
+                    type="button"
+                    onClick={onRetry}
+                    className="rounded-md text-xs font-medium text-gray-700 underline-offset-2 transition-colors hover:text-gray-950 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
+                >
+                    Retry
+                </button>
+            )}
+        </div>
+    ) : null;
 
     // Typing starts in the search field, not on the menu or its first chat.
     // The menu takes focus as it opens, so this runs just after.
@@ -183,41 +227,37 @@ export function ChatHistoryDropdownUI({
                     className={`max-h-48 min-h-0 overflow-y-auto p-1 ${DROPDOWN_ROWS_CLASS}`}
                     onScroll={(event) => {
                         listProps?.onScroll?.(event);
-                        if (!onReachEnd) return;
-                        const element = event.currentTarget;
                         if (
-                            element.scrollHeight -
-                                element.scrollTop -
-                                element.clientHeight <=
-                            END_THRESHOLD_PX
+                            onReachEnd &&
+                            !error &&
+                            isAtListEnd(event.currentTarget)
                         ) {
                             onReachEnd();
                         }
                     }}
                 >
+                    <LoadWhileSearching
+                        listRef={listRef}
+                        loadMore={
+                            searchingFurther && !loading && !loadingMore && !error
+                                ? onReachEnd
+                                : undefined
+                        }
+                    />
                     {notice && (
                         <p role="alert" className="px-2 py-1.5 text-xs text-red-600">
                             {notice}
                         </p>
                     )}
-                    {error ? (
-                        <div className="flex flex-col items-start gap-1 px-2 py-1.5">
-                            <p role="alert" className="text-xs text-red-600">
-                                {error}
-                            </p>
-                            {onRetry && (
-                                <button
-                                    type="button"
-                                    onClick={onRetry}
-                                    className="rounded-md text-xs font-medium text-gray-700 underline-offset-2 transition-colors hover:text-gray-950 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
-                                >
-                                    Retry
-                                </button>
-                            )}
-                        </div>
+                    {failure && items.length === 0 ? (
+                        failure
                     ) : loading ? (
                         <p role="status" className={STATUS_TEXT_CLASS}>
                             {loadingLabel}
+                        </p>
+                    ) : items.length === 0 && searchingFurther ? (
+                        <p role="status" className={STATUS_TEXT_CLASS}>
+                            Searching older chats…
                         </p>
                     ) : items.length === 0 ? (
                         <p className={STATUS_TEXT_CLASS}>{emptyLabel}</p>
@@ -267,6 +307,7 @@ export function ChatHistoryDropdownUI({
                                     Loading more chats…
                                 </p>
                             )}
+                            {failure}
                             {footer && (
                                 <p className={STATUS_TEXT_CLASS}>{footer}</p>
                             )}

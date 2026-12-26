@@ -1,4 +1,4 @@
-import { act, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PdfView } from "./PdfView";
 const mocks = vi.hoisted(() => ({ render: vi.fn(), stream: vi.fn(), result: {type:"pdf",buffer:new ArrayBuffer(4)}, waits: new Map<number, Promise<void>>(), docGate: null as Promise<void> | null, observe: vi.fn(), observer: null as IntersectionObserverCallback | null }));
@@ -50,6 +50,18 @@ describe("PDF page rendering", () => {
         await waitFor(() => expect(mocks.stream).toHaveBeenCalledTimes(100));
         await waitFor(() => expect(mocks.render).toHaveBeenCalledTimes(1));
         expect(mocks.render).toHaveBeenCalledWith(1);
+    });
+});
+
+describe("zoom controls", () => {
+    it("are named", async () => {
+        render(<PdfView doc={{document_id:"doc"}} />);
+        const zoomIn = await screen.findByRole("button", {name:"Zoom in"});
+        const before = screen.getByText(/^\d+%$/).textContent;
+        await act(async () => {fireEvent.click(zoomIn);});
+        expect(screen.getByText(/^\d+%$/).textContent).not.toBe(before);
+        await act(async () => {fireEvent.click(screen.getByRole("button", {name:"Zoom out"}));});
+        expect(screen.getByText(/^\d+%$/).textContent).toBe(before);
     });
 });
 

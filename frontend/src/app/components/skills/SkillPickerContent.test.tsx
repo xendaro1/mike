@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Skill } from "../shared/types";
 import { SkillPickerContent } from "./SkillPickerContent";
@@ -65,5 +65,22 @@ describe("SkillPickerContent row labels", () => {
             screen.getByRole("status", { name: "Loading skill prompt" }),
         ).toBeInTheDocument();
         expect(screen.queryByText("No prompt defined.")).not.toBeInTheDocument();
+    });
+
+    it("names the button that clears the previewed skill", () => {
+        Element.prototype.scrollIntoView = vi.fn();
+        const onSelect = vi.fn();
+        render(
+            <SkillPickerContent
+                {...commonProps}
+                onSelect={onSelect}
+                selected={skill}
+            />,
+        );
+
+        fireEvent.click(
+            screen.getByRole("button", { name: "Clear selected skill" }),
+        );
+        expect(onSelect).toHaveBeenCalledWith(null);
     });
 });

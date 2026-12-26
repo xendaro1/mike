@@ -955,7 +955,9 @@ function DocumentInput({
                         aria-disabled={disabled}
                         onClick={() => !disabled && onOpenSelector(idx)}
                         onKeyDown={(e) => {
+                            // Not a key pressed on a button inside the row.
                             if (
+                                e.target === e.currentTarget &&
                                 !disabled &&
                                 (e.key === "Enter" || e.key === " ")
                             ) {
@@ -1008,9 +1010,10 @@ function DocumentInput({
                                                                 doc.id,
                                                             );
                                                         }}
+                                                        aria-label={`Remove ${doc.filename}`}
                                                         className="ml-0.5 rounded-full p-0.5 text-gray-400 transition-colors hover:bg-gray-900/5 hover:text-gray-700"
                                                     >
-                                                        <X className="h-2.5 w-2.5" />
+                                                        <X aria-hidden="true" className="h-2.5 w-2.5" />
                                                     </button>
                                                 )}
                                             </span>

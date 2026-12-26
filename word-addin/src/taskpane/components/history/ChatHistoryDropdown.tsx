@@ -5,7 +5,10 @@ import { ChatHistoryDropdownUI } from "@mike/ui";
 import { LiquidIconButton } from "../primitives/LiquidActionRow";
 import { chatTitle, formatRelativeDate } from "./ChatHistoryList";
 import { useOpenWordChat } from "../../hooks/useOpenWordChat";
-import { usePaginatedChats } from "../../hooks/usePaginatedChats";
+import {
+  HISTORY_SEARCH_PAGE_SIZE,
+  usePaginatedChats,
+} from "../../hooks/usePaginatedChats";
 import type { WordChatStorageMode } from "../../lib/wordChatSettings";
 import type { WordChatOpenHandler } from "../../lib/wordChatTypes";
 import { useAddinWorkspace } from "../../lib/addinWorkspace";
@@ -121,7 +124,11 @@ export function ChatHistoryDropdown({
           workspaceStorageNotice(storageMode, workspaceId, organizations)) ||
         historyEmptyLabel(search, workspaceId, organizations)
       }
-      onReachEnd={loadMore}
+      onReachEnd={
+        hasMore
+          ? () => loadMore(search.trim() ? HISTORY_SEARCH_PAGE_SIZE : undefined)
+          : undefined
+      }
       loadingMore={loadingMore}
       footer={
         !hasMore && chats.length > PAGE_SIZE ? "All chats loaded" : undefined

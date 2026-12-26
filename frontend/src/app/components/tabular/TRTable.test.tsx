@@ -55,6 +55,13 @@ function renderTable(
 }
 
 describe("TRTable", () => {
+    it("names the header's add button", () => {
+        renderTable();
+        expect(
+            screen.getByRole("button", { name: "Add column" }),
+        ).toHaveAttribute("type", "button");
+    });
+
     it("says a review's documents are not shared instead of offering to start one", () => {
         renderTable("document", [], vi.fn(), 1);
         expect(

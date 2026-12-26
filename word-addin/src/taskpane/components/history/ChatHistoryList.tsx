@@ -1,8 +1,10 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useRef } from "react";
 import { Loader2 } from "lucide-react";
+import { isAtListEnd, useLoadWhileSearching } from "@mike/ui";
 import { Spinner } from "../../../shared/ui/spinner";
 import type { WordChatStorageMode } from "../../lib/wordChatSettings";
 import {
+  HISTORY_SEARCH_PAGE_SIZE,
   usePaginatedChats,
   type PaginatedChatsState,
 } from "../../hooks/usePaginatedChats";
@@ -124,6 +126,18 @@ function ChatHistoryListView({
     onSelect,
   );
 
+  const listRef = useRef<HTMLDivElement>(null);
+  // The rows below are only the matches among the loaded pages.
+  const searchingFurther = search.trim() !== "" && hasMore;
+  const loadNextPage = (): void =>
+    loadMore(search.trim() ? HISTORY_SEARCH_PAGE_SIZE : undefined);
+  useLoadWhileSearching(
+    listRef,
+    searchingFurther && !loading && !loadingMore && !error
+      ? loadNextPage
+      : undefined,
+  );
+
   const filteredChats = useMemo(() => {
     const query = search.trim().toLowerCase();
     if (!query) return chats;
@@ -132,18 +146,30 @@ function ChatHistoryListView({
     );
   }, [chats, search]);
 
+  // After the rows there are, which stay usable, or in their place.
+  const failure = error ? (
+    <div className="flex flex-col items-center gap-2 px-4 py-3 text-center">
+      <p role="alert" className="text-xs text-destructive">
+        {error}
+      </p>
+      <button
+        type="button"
+        onClick={retry}
+        className="rounded-md bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-200"
+      >
+        Retry
+      </button>
+    </div>
+  ) : null;
+
   return (
     <div
+      ref={listRef}
       data-testid={`chat-history-list-${pageSize}`}
       className={cn("min-h-0 overflow-y-auto", className)}
       onScroll={(event) => {
-        const element = event.currentTarget;
-        if (
-          element.scrollHeight - element.scrollTop - element.clientHeight <=
-          24
-        ) {
-          loadMore();
-        }
+        // After a failure only Retry asks again.
+        if (!error && isAtListEnd(event.currentTarget)) loadNextPage();
       }}
     >
       {openError && (
@@ -151,19 +177,8 @@ function ChatHistoryListView({
           {openError}
         </p>
       )}
-      {error ? (
-        <div className="flex min-h-32 flex-col items-center justify-center gap-2 px-4 text-center">
-          <p role="alert" className="text-xs text-destructive">
-            {error}
-          </p>
-          <button
-            type="button"
-            onClick={retry}
-            className="rounded-md bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-200"
-          >
-            Retry
-          </button>
-        </div>
+      {failure && filteredChats.length === 0 ? (
+        <div className="flex min-h-32 flex-col justify-center">{failure}</div>
       ) : loading ? (
         <div className="flex min-h-32 items-center justify-center">
           <Spinner label="Loading chats…" />
@@ -175,6 +190,10 @@ function ChatHistoryListView({
         >
           {storageNotice}
         </p>
+      ) : filteredChats.length === 0 && searchingFurther ? (
+        <div className="flex justify-center py-8">
+          <Spinner label="Searching older chats…" />
+        </div>
       ) : filteredChats.length === 0 ? (
         <p className="py-8 text-center text-sm text-gray-400">
           {historyEmptyLabel(search, workspaceId, organizations)}
@@ -212,6 +231,7 @@ function ChatHistoryListView({
               <Spinner label="Loading more chats…" />
             </div>
           )}
+          {failure}
           {!hasMore && chats.length > pageSize && (
             <p className="py-3 text-center text-[10px] text-gray-400">
               All chats loaded

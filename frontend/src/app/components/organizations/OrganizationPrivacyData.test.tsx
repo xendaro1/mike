@@ -1,7 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { ToastViewportUI, clearToasts } from "@mike/ui";
 import { MikeApiError, type Org } from "@/app/lib/mikeApi";
+import { subscribePlaybookRunChanges } from "@/app/lib/playbookRunActivity";
+import { subscribeProjectChanges } from "@/app/lib/projectChanges";
+import { subscribeTabularReviewChanges } from "@/app/lib/tabularReviewChanges";
 import { OrganizationPrivacyData } from "./OrganizationPrivacyData";
 
 // The Privacy & Data section of an organization's settings. What this pins:
@@ -10,6 +14,8 @@ import { OrganizationPrivacyData } from "./OrganizationPrivacyData";
 //   - each delete names what goes, for every member, and suggests exporting
 //   - nothing is deleted until it is confirmed, and a sensitive action asks
 //     for a second factor first
+//   - the sidebar's History follows every delete, even one that failed partway
+//   - a failure says what the server said, and Retry asks again
 
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
@@ -76,6 +82,7 @@ const orgAs = (role: Org["role"]): Org =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  clearToasts();
   mocks.org = orgAs("owner");
   mocks.deleteOrgData.mockResolvedValue(undefined);
 });
@@ -223,19 +230,152 @@ describe("deleting organization data", () => {
     );
   });
 
-  it("reports a failed delete without the server's wording", async () => {
-    const user = userEvent.setup();
-    mocks.deleteOrgData.mockRejectedValue(
-      new MikeApiError({ message: "relation boom", status: 500 }),
+  describe("lists elsewhere in the app", () => {
+    const reviews = vi.fn();
+    const runs = vi.fn();
+    const projects = vi.fn();
+    let stops: (() => void)[] = [];
+
+    beforeEach(() => {
+      stops = [
+        subscribeTabularReviewChanges(reviews),
+        subscribePlaybookRunChanges(runs),
+        subscribeProjectChanges(projects),
+      ];
+    });
+    afterEach(() => stops.forEach((stop) => stop()));
+
+    it.each(["Delete all tabular reviews", "Delete all projects"])(
+      "refreshes tabular reviews after %s",
+      async (label) => {
+        const user = userEvent.setup();
+        render(<OrganizationPrivacyData />);
+
+        await confirmDelete(user, label);
+
+        await waitFor(() => expect(reviews).toHaveBeenCalledTimes(1));
+        expect(runs).not.toHaveBeenCalled();
+      },
     );
-    render(<OrganizationPrivacyData />);
 
-    await confirmDelete(user, "Delete all tabular reviews");
+    it("refreshes playbook runs after the playbooks are deleted", async () => {
+      const user = userEvent.setup();
+      render(<OrganizationPrivacyData />);
 
-    expect(
-      await screen.findByText("Failed to delete data. Please try again."),
-    ).toBeInTheDocument();
-    expect(screen.queryByText(/relation boom/)).not.toBeInTheDocument();
+      await confirmDelete(user, "Delete all playbooks");
+
+      await waitFor(() => expect(runs).toHaveBeenCalledTimes(1));
+      expect(reviews).not.toHaveBeenCalled();
+    });
+
+    // The server deletes in batches, so a failure can leave some of it gone.
+    it.each([
+      ["Delete all chats", []],
+      ["Delete all tabular reviews", [reviews]],
+      ["Delete all projects", [reviews, projects]],
+      ["Delete all playbooks", [runs]],
+      ["Delete all skills", []],
+    ])("refreshes what %s may have changed when it fails", async (label, changed) => {
+      const user = userEvent.setup();
+      mocks.deleteOrgData.mockRejectedValue(
+        new MikeApiError({ message: "relation boom", status: 500 }),
+      );
+      render(
+        <>
+          <OrganizationPrivacyData />
+          <ToastViewportUI />
+        </>,
+      );
+
+      await confirmDelete(user, label);
+      await screen.findByRole("alert");
+
+      for (const listener of [reviews, runs, projects])
+        expect(listener).toHaveBeenCalledTimes(changed.includes(listener) ? 1 : 0);
+      const chatsMayBeGone = /chats|projects/.test(label);
+      expect(mocks.loadChats).toHaveBeenCalledTimes(chatsMayBeGone ? 1 : 0);
+      expect(mocks.setCurrentChatId).toHaveBeenCalledTimes(chatsMayBeGone ? 1 : 0);
+    });
+  });
+
+  describe("when a delete fails", () => {
+    const renderWithNotices = () =>
+      render(
+        <>
+          <OrganizationPrivacyData />
+          <ToastViewportUI />
+        </>,
+      );
+
+    it("says what could not be deleted, without internal wording", async () => {
+      const user = userEvent.setup();
+      mocks.deleteOrgData.mockRejectedValue(
+        new MikeApiError({ message: "relation boom", status: 500 }),
+      );
+      renderWithNotices();
+
+      await confirmDelete(user, "Delete all tabular reviews");
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Couldn't delete the organization's tabular reviews",
+      );
+      expect(screen.queryByText(/relation boom/)).not.toBeInTheDocument();
+    });
+
+    it("shows the reason the server gave for refusing", async () => {
+      const user = userEvent.setup();
+      mocks.deleteOrgData.mockRejectedValue(
+        new MikeApiError({
+          message: "Only an organization owner can do that.",
+          status: 403,
+          code: "owner_required",
+        }),
+      );
+      renderWithNotices();
+
+      await confirmDelete(user, "Delete all projects");
+
+      expect(
+        await screen.findByText("Only an organization owner can do that."),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText("Failed to delete data. Please try again."),
+      ).not.toBeInTheDocument();
+    });
+
+    it("asks for confirmation again when Retry is pressed", async () => {
+      const user = userEvent.setup();
+      mocks.deleteOrgData.mockRejectedValue(
+        new MikeApiError({ message: "relation boom", status: 500 }),
+      );
+      renderWithNotices();
+
+      await confirmDelete(user, "Delete all playbooks");
+      await user.click(await screen.findByRole("button", { name: "Retry" }));
+
+      expect(await screen.findByRole("dialog")).toHaveTextContent(
+        "Delete all organization playbooks?",
+      );
+      expect(mocks.deleteOrgData).toHaveBeenCalledTimes(1);
+    });
+
+    it("asks for a second factor, not a retry, when the server wants one", async () => {
+      const user = userEvent.setup();
+      mocks.deleteOrgData.mockRejectedValueOnce(
+        new MikeApiError({
+          message: "MFA required",
+          status: 403,
+          code: "mfa_verification_required",
+        }),
+      );
+      renderWithNotices();
+
+      await confirmDelete(user, "Delete all chats");
+
+      await user.click(await screen.findByRole("button", { name: "Verify MFA" }));
+      await waitFor(() => expect(mocks.deleteOrgData).toHaveBeenCalledTimes(2));
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
   });
 });
 
