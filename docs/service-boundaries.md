@@ -62,7 +62,8 @@ service functions through the new boundaries.
   in queued execution. Organization-owned content and contributed trees retain
   their existing departure semantics. Auth identity deletion remains last.
 - Export execution rechecks membership, organization policy and resource access;
-  queued permissions are not trusted. Artifact paths remain deterministic by job.
+  queued permissions are not trusted. Artifact paths are deterministic by job and
+  attempt, so attempts that overlap never overwrite or delete each other's files.
 - Storage artifacts are deleted before their last pointers. Failures propagate
   to the existing retry policy; database departure transactions and durable
   document cleanup triggers remain the source of truth.

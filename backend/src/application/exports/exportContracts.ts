@@ -48,14 +48,16 @@ export const JSON_EXPORT_TYPES = [
 ] as const satisfies readonly ExportType[];
 export type JsonExportType = (typeof JSON_EXPORT_TYPES)[number];
 /**
- * Upper bound on a documents-zip selection. The zip is assembled in memory,
- * so an unbounded selection is an OOM waiting to happen; the route rejects
- * oversized requests with a 400 and the handler treats one that slipped
- * through as malformed rather than retrying it forever.
+ * Upper bound on the documents in a documents-zip selection. The route
+ * rejects a larger request with a 400, and the handler treats one that
+ * slipped through as malformed. The build also refuses a selection whose
+ * files pass MAX_ZIP_EXPORT_BYTES (lib/zipExport.ts).
  */
 export const MAX_ZIP_EXPORT_DOCUMENTS = 500;
 /** Durable request identity and stored input; execution revalidates permissions. */
 export type ExportBuildRequest = {
     id: string;
+    /** Which attempt of the job this is; its files are stored under it. */
+    attempt: number;
     payload: Record<string, unknown>;
 };

@@ -5,12 +5,13 @@
 // so the person can download it (lib/dbq/runner.ts expires it). When the
 // person deletes that data in Settings > Privacy & Data, the copies go too:
 // a delete that left a full export behind would not have deleted the data.
-import { exportArtifactPaths } from "../../lib/dbq/exportJob";
+import { storedExportFiles } from "../../lib/dbq/exportJob";
 import { enqueueDbJob } from "../../lib/dbq/enqueue";
 import { dbJobsEnabled } from "../../lib/dbq/runner";
-import { deleteFile } from "../../lib/storage";
+import { deleteFile, listFiles } from "../../lib/storage";
 import { selectAllByKey } from "../../lib/batchedQuery";
 import { chunkArray } from "../../lib/arrays";
+import { mapWithConcurrency } from "../../lib/concurrency";
 import type { Db } from "../../lib/supabase";
 import { isWorkspaceExportType, type ExportType } from "./exportContracts";
 
@@ -58,7 +59,8 @@ export function exportInWorkspace(payload: Record<string, unknown>, orgId: strin
 
 /**
  * Delete the person's exports of one workspace that copy `types` (null: all
- * of them), files and records. A finished one goes with its files; one
+ * of them), files and records. A finished or failed one goes with every
+ * file its attempts stored, whether or not its result names it; one
  * waiting for a worker goes before it starts; one being built is canceled,
  * and its build removes its files when it ends (jobs/exportBuild.ts). So
  * nothing is kept: `kept` stays in the answer for callers that report it.
@@ -97,7 +99,10 @@ export async function deleteExportArtifacts(
     }
 
     const removable = matching.filter((row) => row.status !== "running");
-    const paths = removable.flatMap((row) => exportArtifactPaths(row.result));
+    // Listed before the rows go: they are all that says where to look.
+    const paths = (
+        await mapWithConcurrency(removable, 8, (row) => storedExportFiles(row, listFiles))
+    ).flat();
     if (paths.length > 0) {
         if (dbJobsEnabled()) {
             // Durable: the storage worker retries until the files are gone,

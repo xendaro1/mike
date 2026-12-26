@@ -29,6 +29,7 @@ import {
 } from "./buildJsonExport";
 import type { JsonExportType } from "./exportContracts";
 import { collectMemoryEntries, archiveSegment, type MemoryArchiveEntry } from "../../lib/memory/archive";
+import { exportArtifactKey } from "../../lib/dbq/exportJob";
 import { mapWithConcurrency } from "../../lib/concurrency";
 import { MAX_ZIP_EXPORT_BYTES, uniqueArchiveFilename } from "../../lib/zipExport";
 import type { Db } from "../../lib/supabase";
@@ -274,7 +275,7 @@ function archiveFilename(userId: string, orgId: string | null, stamp: string, pa
 }
 
 /** Write one ZIP to `target` without holding its contents in memory. */
-async function writeZip(
+export async function writeZip(
     target: string,
     entries: Array<{ path: string; source: () => Readable | string; store?: boolean }>,
 ): Promise<void> {
@@ -309,15 +310,16 @@ async function writeZip(
 
 /**
  * Build the archive for one workspace (`orgId` null is Personal) and upload
- * its parts under `exports/<userId>/<jobId>-part-<n>.zip`. A retried job
- * writes the same keys, so it replaces what an earlier attempt uploaded.
+ * its parts under `exports/<userId>/<jobId>-<attempt>-part-<n>.zip`. Each
+ * attempt has its own keys, so one that fails never removes the parts of
+ * another that ran beside it.
  */
 export async function buildEverythingArchive(
     db: Db,
-    input: { jobId: string; userId: string; userEmail: string | null; orgId: string | null },
+    input: { jobId: string; attempt: number; userId: string; userEmail: string | null; orgId: string | null },
     deps: ArchiveDeps,
 ): Promise<ArchivePart[]> {
-    const { jobId, userId, userEmail, orgId } = input;
+    const { jobId, attempt, userId, userEmail, orgId } = input;
     const partMaxBytes = deps.partMaxBytes ?? PART_MAX_BYTES;
     const partMaxEntries = deps.partMaxEntries ?? PART_MAX_ENTRIES;
     const exportedAt = new Date().toISOString();
@@ -392,7 +394,7 @@ export async function buildEverythingArchive(
 
             const target = path.join(scratch, `part-${number}.zip`);
             await writeZip(target, entries);
-            const storagePath = `exports/${userId}/${jobId}-part-${number}.zip`;
+            const storagePath = exportArtifactKey({ userId, jobId, attempt }, `part-${number}.zip`);
             await deps.upload(storagePath, target, "application/zip");
             uploaded.push(storagePath);
             parts.push({

@@ -1,13 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { enqueue, removeFile, jobsEnabled } = vi.hoisted(() => ({
+const { enqueue, removeFile, stored, jobsEnabled } = vi.hoisted(() => ({
     enqueue: vi.fn(async () => ({ id: "cleanup", deduped: false })),
     removeFile: vi.fn(async () => undefined),
+    /** Every key object storage holds. */
+    stored: { keys: [] as string[] },
     jobsEnabled: { value: true },
 }));
 vi.mock("../../../lib/dbq/enqueue", () => ({ enqueueDbJob: enqueue }));
 vi.mock("../../../lib/dbq/runner", () => ({ dbJobsEnabled: () => jobsEnabled.value }));
-vi.mock("../../../lib/storage", () => ({ deleteFile: removeFile }));
+vi.mock("../../../lib/storage", () => ({
+    deleteFile: removeFile,
+    listFiles: async (prefix: string) => stored.keys.filter((key) => key.startsWith(prefix)),
+}));
 import { deleteExportArtifacts, exportInWorkspace, EXPORTS_DELETED_WITH } from "../exportArtifacts";
 import { exportArtifactPaths } from "../../../lib/dbq/exportJob";
 
@@ -79,6 +84,7 @@ const job = (id: string, type: string, status: string, extra: Record<string, unk
 
 beforeEach(() => {
     jobsEnabled.value = true;
+    stored.keys = [];
     enqueue.mockClear();
     removeFile.mockClear();
 });
@@ -144,6 +150,39 @@ describe("deleteExportArtifacts", () => {
         });
     });
 
+    it("deletes what a failed export's attempts, and a finished one's earlier attempts, left in storage", async () => {
+        stored.keys = [
+            "exports/u1/a-1-account.json",
+            "exports/u1/b-1-chats.json",
+            "exports/u1/b-2-chats.json",
+            "exports/u1/d-1-account.json",
+            "exports/u1/e-1-account.json",
+            "exports/u1/bb-1-chats.json",
+        ];
+        const { db, deleted } = fakeDb([
+            job("a", "account", "done", {}, { storage_path: "exports/u1/a-2-account.json" }),
+            job("b", "chats", "failed"),
+            // Still building, and another workspace's: neither is touched.
+            job("d", "account", "running"),
+            job("e", "account", "failed", { orgId: "firm" }),
+        ]);
+        await deleteExportArtifacts(db, "u1", null, null);
+
+        expect(enqueue).toHaveBeenCalledExactlyOnceWith(db, {
+            kind: "storage.cleanup",
+            payload: {
+                keys: [
+                    "exports/u1/a-2-account.json",
+                    "exports/u1/a-1-account.json",
+                    "exports/u1/b-1-chats.json",
+                    "exports/u1/b-2-chats.json",
+                ],
+            },
+            maxAttempts: 8,
+        });
+        expect(deleted.sort()).toEqual(["a", "b"]);
+    });
+
     it("takes the review exports with the chats, as they copy review chats", () => {
         expect(EXPORTS_DELETED_WITH.chats).toContain("tabular-reviews");
     });
@@ -160,9 +199,11 @@ describe("deleteExportArtifacts", () => {
 
     it("deletes the files itself when there is no job worker", async () => {
         jobsEnabled.value = false;
-        const { db } = fakeDb([job("a", "account", "done")]);
+        stored.keys = ["exports/u1/b-1-chats.json"];
+        const { db } = fakeDb([job("a", "account", "done"), job("b", "chats", "failed")]);
         await deleteExportArtifacts(db, "u1", null, null);
         expect(removeFile).toHaveBeenCalledWith("exports/u1/a-account.json");
+        expect(removeFile).toHaveBeenCalledWith("exports/u1/b-1-chats.json");
         expect(enqueue).not.toHaveBeenCalled();
     });
 });
